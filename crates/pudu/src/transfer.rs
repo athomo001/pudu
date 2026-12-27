@@ -11,13 +11,16 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use pudu_core::files::{self, Entry, Store};
+use pudu_core::files::{self, Entry, Existing, Store};
 use pudu_core::model::{Id, Protocol, Target};
 use pudu_core::ssh::{self, Remote};
 use tokio::sync::oneshot;
 
 use crate::live::{bytes, on_session, recall_sudo, remember_sudo, sudo_key};
 use crate::terminal::{TrustHost, Unknown, trust_notice, unknown_of};
+
+/// Copias simultáneas; las demás esperan turno.
+const PARALLEL: usize = 3;
 
 /// Un host guardado que se puede abrir en un panel.
 #[derive(Clone)]
@@ -72,6 +75,18 @@ enum Prompt {
     Rename(String),
     Delete(Vec<Entry>),
     Sudo,
+    Mode(String),
+    Replace(Batch),
+}
+
+/// Copias pedidas a una carpeta, a la espera de decidir qué hacer con las que ya existen.
+struct Batch {
+    from: Store,
+    /// Carpeta de origen y entrada.
+    items: Vec<(String, Entry)>,
+    into: String,
+    /// Nombres que ya están en el destino.
+    taken: BTreeSet<String>,
 }
 
 struct Inputs {
@@ -98,6 +113,7 @@ struct Job {
     into: String,
     /// Panel que hay que refrescar al terminar.
     side: usize,
+    existing: Existing,
     done: Arc<AtomicU64>,
     state: State,
     /// Soltarlo corta la copia en marcha.
@@ -405,36 +421,86 @@ impl TransferView {
             .collect()
     }
 
-    /// Encola la copia de `entries` desde `folder` hacia la carpeta abierta en el panel `side`.
+    /// Encola la copia hacia la carpeta abierta en el panel `side`; si algo ya existe, pregunta.
     fn enqueue(
         &mut self,
         from: Store,
-        folder: String,
-        entries: Vec<Entry>,
+        items: Vec<(String, Entry)>,
         side: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let pane = &mut self.panes[side];
-        let Some(to) = pane.store.clone().filter(|_| !pane.path.is_empty()) else {
+        if pane.store.is_none() || pane.path.is_empty() {
             pane.message = Some("Abre primero el destino".into());
             return cx.notify();
+        }
+        let taken: BTreeSet<String> = items
+            .iter()
+            .filter(|(_, e)| pane.entries.iter().any(|there| there.name == e.name))
+            .map(|(_, e)| e.name.clone())
+            .collect();
+        let batch = Batch {
+            from,
+            items,
+            into: pane.path.clone(),
+            taken,
         };
-        for entry in entries {
+        if batch.taken.is_empty() {
+            self.start(batch, side, true, window, cx);
+        } else {
+            self.ask(side, Prompt::Replace(batch), window, cx);
+        }
+    }
+
+    /// `replace`: reemplazar lo que ya existe; si no, se omite.
+    fn start(
+        &mut self,
+        batch: Batch,
+        side: usize,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(to) = self.panes[side].store.clone() else {
+            return;
+        };
+        for (folder, entry) in batch.items {
+            let existing = match batch.taken.contains(&entry.name) {
+                true if !replace => continue,
+                true => Existing::Replace,
+                false => Existing::Refuse,
+            };
             self.next_job += 1;
             self.jobs.push_back(Job {
                 id: self.next_job,
                 entry,
-                from: from.clone(),
-                folder: folder.clone(),
+                from: batch.from.clone(),
+                folder,
                 to: to.clone(),
-                into: pane.path.clone(),
+                into: batch.into.clone(),
                 side,
+                existing,
                 done: Arc::default(),
                 state: State::Waiting,
                 cancel: None,
             });
         }
+        self.run_next(window, cx);
+        cx.notify();
+    }
+
+    /// Vuelve a poner en cola una copia que falló; lo que llegó a medias se continúa.
+    fn retry_job(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        // Lo que hay dentro de una carpeta a medias lo puso esta copia.
+        if job.entry.directory && job.existing == Existing::Refuse {
+            job.existing = Existing::Skip;
+        }
+        job.done = Arc::default();
+        job.state = State::Waiting;
         self.run_next(window, cx);
         cx.notify();
     }
@@ -451,7 +517,8 @@ impl TransferView {
             return;
         };
         let folder = pane.path.clone();
-        self.enqueue(store, folder, entries, 1 - from, window, cx);
+        let items = entries.into_iter().map(|e| (folder.clone(), e)).collect();
+        self.enqueue(store, items, 1 - from, window, cx);
     }
 
     fn dropped(
@@ -485,6 +552,7 @@ impl TransferView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut items = Vec::new();
         for path in paths.paths() {
             let (Some(folder), Some(name), Ok(data)) =
                 (path.parent(), path.file_name(), std::fs::metadata(path))
@@ -495,19 +563,37 @@ impl TransferView {
                 name: name.to_string_lossy().into_owned(),
                 directory: data.is_dir(),
                 size: data.len(),
+                ..Entry::default()
             };
-            let folder = folder.to_string_lossy().replace('\\', "/");
-            self.enqueue(Store::Local, folder, vec![entry], side, window, cx);
+            items.push((folder.to_string_lossy().replace('\\', "/"), entry));
         }
+        self.enqueue(Store::Local, items, side, window, cx);
     }
 
-    /// Una copia a la vez; las demás esperan su turno.
+    /// Arranca copias en espera hasta llenar los turnos.
     fn run_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.jobs.iter().any(|j| j.state == State::Running) {
-            return;
+        while self.run_one(window, cx) {}
+    }
+
+    fn run_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let running: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == State::Running)
+            .map(|j| (j.side, j.into.clone(), j.entry.name.clone()))
+            .collect();
+        if running.len() >= PARALLEL {
+            return false;
         }
-        let Some(job) = self.jobs.iter_mut().find(|j| j.state == State::Waiting) else {
-            return;
+        // Dos copias al mismo archivo escribirían en el mismo parcial.
+        let free = |j: &&mut Job| {
+            j.state == State::Waiting
+                && !running
+                    .iter()
+                    .any(|(s, i, n)| (*s, i, n) == (j.side, &j.into, &j.entry.name))
+        };
+        let Some(job) = self.jobs.iter_mut().find(free) else {
+            return false;
         };
         job.state = State::Running;
         let (cancel, cancelled) = oneshot::channel();
@@ -515,10 +601,11 @@ impl TransferView {
         let id = job.id;
         let (from, folder, entry) = (job.from.clone(), job.folder.clone(), job.entry.clone());
         let (to, into, done) = (job.to.clone(), job.into.clone(), job.done.clone());
+        let existing = job.existing;
         cx.spawn_in(window, async move |this, cx| {
             let result = on_session(move || async move {
                 tokio::select! {
-                    result = files::copy(&from, &folder, &entry, &to, &into, done) => result,
+                    result = files::copy(&from, &folder, &entry, &to, &into, existing, done) => result,
                     _ = cancelled => Err(ssh::SshError::Command("cancelado".into())),
                 }
             })
@@ -556,11 +643,19 @@ impl TransferView {
             }
         })
         .detach();
+        true
     }
 
     fn ask(&mut self, side: usize, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let name = match &prompt {
             Prompt::Rename(name) => name.clone(),
+            Prompt::Mode(name) => self.panes[side]
+                .entries
+                .iter()
+                .find(|e| &e.name == name)
+                .and_then(|e| e.mode)
+                .map(|mode| format!("{mode:03o}"))
+                .unwrap_or_default(),
             _ => String::new(),
         };
         let inputs = &self.inputs[side];
@@ -572,7 +667,7 @@ impl TransferView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         let focus = match prompt {
             Prompt::Sudo => Some(&inputs.sudo),
-            Prompt::Delete(_) => None,
+            Prompt::Delete(_) | Prompt::Replace(_) => None,
             _ => Some(&inputs.name),
         };
         if let Some(input) = focus {
@@ -589,9 +684,11 @@ impl TransferView {
         let Some(prompt) = pane.prompt.take() else {
             return;
         };
-        if let Prompt::Sudo = prompt {
-            return self.elevate(side, window, cx);
-        }
+        let prompt = match prompt {
+            Prompt::Sudo => return self.elevate(side, window, cx),
+            Prompt::Replace(batch) => return self.start(batch, side, true, window, cx),
+            other => other,
+        };
         let Some(store) = pane.store.clone() else {
             return;
         };
@@ -610,6 +707,12 @@ impl TransferView {
                 return cx.notify();
             }
         }
+        let mode = files::parse_mode(&name);
+        if matches!(prompt, Prompt::Mode(_)) && mode.is_none() {
+            pane.message = Some("Permisos: tres o cuatro cifras, p. ej. 644 o 755".into());
+            pane.prompt = Some(prompt);
+            return cx.notify();
+        }
         let folder = pane.path.clone();
         pane.busy = true;
         cx.spawn_in(window, async move |this, cx| {
@@ -627,7 +730,12 @@ impl TransferView {
                         }
                         Ok(())
                     }
-                    Prompt::Sudo => Ok(()),
+                    Prompt::Mode(file) => match mode {
+                        Some(mode) => store.set_mode(&files::child(&folder, &file), mode).await,
+                        None => Ok(()),
+                    },
+                    // Se resolvieron antes de llegar aquí.
+                    Prompt::Sudo | Prompt::Replace(_) => Ok(()),
                 }
             })
             .await;
@@ -822,12 +930,26 @@ impl TransferView {
                 )
             }
             Prompt::Sudo => ("Abrir como administrador (sudo)".into(), "Elevar"),
+            Prompt::Mode(name) => (format!("Permisos de «{name}»").into(), "Cambiar"),
+            Prompt::Replace(batch) => {
+                let what = match batch.taken.len() {
+                    1 => format!(
+                        "«{}» ya existe",
+                        batch.taken.iter().next().map_or("", |n| n)
+                    ),
+                    many => format!("{many} elementos ya existen"),
+                };
+                (
+                    format!("{what} en el destino. Las carpetas se combinan.").into(),
+                    "Reemplazar",
+                )
+            }
         };
         let confirm = Button::new("confirm")
             .small()
             .label(action)
             .map(|b| match prompt {
-                Prompt::Delete(_) => b.danger(),
+                Prompt::Delete(_) | Prompt::Replace(_) => b.danger(),
                 _ => b.primary(),
             })
             .on_click(cx.listener(move |this, _, window, cx| this.confirm(side, window, cx)));
@@ -840,21 +962,40 @@ impl TransferView {
             .border_color(cx.theme().border)
             .child(div().text_sm().child(label))
             .map(|d| match prompt {
-                Prompt::Delete(_) => d,
+                Prompt::Delete(_) | Prompt::Replace(_) => d,
                 Prompt::Sudo => d.child(Input::new(&self.inputs[side].sudo).mask_toggle()),
                 _ => d.child(Input::new(&self.inputs[side].name)),
             })
             .child(
-                div().flex().gap_2().child(confirm).child(
-                    Button::new("dismiss")
-                        .small()
-                        .outline()
-                        .label("Cancelar")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.panes[side].prompt = None;
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(confirm)
+                    .when(matches!(prompt, Prompt::Replace(_)), |d| {
+                        d.child(
+                            Button::new("skip")
+                                .small()
+                                .primary()
+                                .label("Omitir los existentes")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(Prompt::Replace(batch)) =
+                                        this.panes[side].prompt.take()
+                                    {
+                                        this.start(batch, side, false, window, cx);
+                                    }
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("dismiss")
+                            .small()
+                            .outline()
+                            .label("Cancelar")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.panes[side].prompt = None;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -1015,7 +1156,18 @@ impl TransferView {
                         let entries = this.chosen(side);
                         this.ask(side, Prompt::Delete(entries), window, cx);
                     })),
-            );
+            )
+            .when(pane.store.as_ref().is_some_and(Store::can_set_mode), |d| {
+                d.child(
+                    tool("mode", IconName::Lock, "Permisos")
+                        .disabled(selected != 1)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(entry) = this.chosen(side).pop() {
+                                this.ask(side, Prompt::Mode(entry.name), window, cx);
+                            }
+                        })),
+                )
+            });
         let rows = pane.entries.iter().enumerate().map(|(index, entry)| {
             let dragged = Dragged {
                 side,
@@ -1040,6 +1192,11 @@ impl TransferView {
                     IconName::File
                 }))
                 .child(div().flex_1().truncate().child(entry.name.clone()))
+                .children(
+                    entry
+                        .mode
+                        .map(|m| div().text_xs().text_color(muted).child(format!("{m:03o}"))),
+                )
                 .when(!entry.directory, |d| {
                     d.child(div().text_xs().text_color(muted).child(bytes(entry.size)))
                 })
@@ -1117,12 +1274,10 @@ impl TransferView {
                     cx.theme().primary,
                 ),
                 State::Done => ("Listo".into(), cx.theme().success),
-                State::Failed(error) => (
-                    format!("{error} (revisa si quedó incompleto en el destino)"),
-                    cx.theme().warning,
-                ),
+                State::Failed(error) => (error.to_string(), cx.theme().warning),
             };
             let active = matches!(job.state, State::Waiting | State::Running);
+            let failed = matches!(job.state, State::Failed(_));
             div()
                 .flex()
                 .items_center()
@@ -1137,6 +1292,17 @@ impl TransferView {
                         .child(format!("{} → {}", job.entry.name, job.into)),
                 )
                 .child(div().flex_1().truncate().text_color(color).child(status))
+                .when(failed, |d| {
+                    d.child(
+                        Button::new(("retry", id))
+                            .xsmall()
+                            .outline()
+                            .label("Reintentar")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.retry_job(id, window, cx)
+                            })),
+                    )
+                })
                 .when(active, |d| {
                     d.child(
                         Button::new(("cancel", id))

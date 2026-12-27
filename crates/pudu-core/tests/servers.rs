@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use pudu_core::db;
 use pudu_core::desktop::{self, Input, Key, Shared};
-use pudu_core::files::{self, Server, Store};
+use pudu_core::files::{self, Existing, Server, Store};
 use pudu_core::model::{Secret, Target, TunnelKind};
 use pudu_core::monitor;
 use pudu_core::net;
@@ -78,11 +78,11 @@ async fn files(store: impl Fn(Option<String>) -> Store, endpoint: &str, folder: 
     );
     let from = tokio::fs::File::open(&source).await.unwrap();
     store
-        .upload(&remote, from, content.len() as u64)
+        .upload(&remote, 0, from, content.len() as u64)
         .await
         .unwrap();
     let mut to = tokio::fs::File::create(&copy).await.unwrap();
-    store.download(&remote, &mut to).await.unwrap();
+    store.download(&remote, 0, &mut to).await.unwrap();
     assert_eq!(std::fs::read(copy).unwrap(), content);
     round_trip(&store, &path).await;
 }
@@ -102,13 +102,29 @@ async fn round_trip(store: &Store, path: &str) {
     let done = Arc::new(AtomicU64::new(0));
     let (_, entries) = Store::Local.list(&at("")).await.unwrap();
     let entry = entries.iter().find(|e| e.name == "pudu dir").unwrap();
-    files::copy(&Store::Local, &at(""), entry, store, path, done.clone())
-        .await
-        .unwrap();
+    files::copy(
+        &Store::Local,
+        &at(""),
+        entry,
+        store,
+        path,
+        Existing::Refuse,
+        done.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(done.load(Ordering::Relaxed), 90_000);
-    files::copy(store, path, entry, &Store::Local, &at("vuelta"), done)
-        .await
-        .unwrap();
+    files::copy(
+        store,
+        path,
+        entry,
+        &Store::Local,
+        &at("vuelta"),
+        Existing::Refuse,
+        done,
+    )
+    .await
+    .unwrap();
     let back = std::fs::read(
         local
             .path()
@@ -121,8 +137,99 @@ async fn round_trip(store: &Store, path: &str) {
     );
     store.rename(&from, &to).await.unwrap();
     store.remove(&to, true).await.unwrap();
+    replace_resume_and_mode(store, path).await;
     let (_, entries) = store.list(path).await.unwrap();
     assert!(!entries.iter().any(|e| e.name.starts_with("pudu ")));
+}
+
+async fn replace_resume_and_mode(store: &Store, path: &str) {
+    const NAME: &str = "pudu parte.bin";
+    let local = tempfile::tempdir().unwrap();
+    let folder = local.path().to_string_lossy().replace('\\', "/");
+    let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(local.path().join(NAME), &content).unwrap();
+    let (_, entries) = Store::Local.list(&folder).await.unwrap();
+    let entry = entries[0].clone();
+    let remote = files::child(path, NAME);
+    let part = format!("{remote}.{:x}-{:x}.pudu-part", entry.size, entry.modified);
+    // Restos de una ejecución anterior.
+    for old in [&remote, &part] {
+        let _ = store.remove(old, false).await;
+    }
+    let copy = |existing| {
+        let (folder, entry) = (folder.clone(), entry.clone());
+        async move {
+            let done = Arc::new(AtomicU64::new(0));
+            files::copy(&Store::Local, &folder, &entry, store, path, existing, done).await
+        }
+    };
+    let read = || async {
+        let mut out = Vec::new();
+        store.download(&remote, 0, &mut out).await.unwrap();
+        out
+    };
+    // Subida cortada: queda la primera parte y se continúa.
+    store
+        .upload(
+            &part,
+            0,
+            std::io::Cursor::new(content[..100_000].to_vec()),
+            100_000,
+        )
+        .await
+        .unwrap();
+    copy(Existing::Refuse).await.unwrap();
+    assert_eq!(read().await, content, "subida reanudada");
+
+    // Descarga cortada.
+    std::fs::create_dir(local.path().join("abajo")).unwrap();
+    let below = format!("{folder}/abajo");
+    let (_, listed) = store.list(path).await.unwrap();
+    let found = listed.iter().find(|e| e.name == NAME).unwrap().clone();
+    std::fs::write(
+        format!(
+            "{below}/{NAME}.{:x}-{:x}.pudu-part",
+            found.size, found.modified
+        ),
+        &content[..100_000],
+    )
+    .unwrap();
+    let done = Arc::new(AtomicU64::new(0));
+    files::copy(
+        store,
+        path,
+        &found,
+        &Store::Local,
+        &below,
+        Existing::Refuse,
+        done,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(format!("{below}/{NAME}")).unwrap(),
+        content,
+        "descarga reanudada"
+    );
+
+    assert!(copy(Existing::Refuse).await.is_err());
+    if store.can_set_mode() {
+        store.set_mode(&remote, 0o600).await.unwrap();
+    }
+    std::fs::write(local.path().join(NAME), b"nuevo").unwrap();
+    copy(Existing::Replace).await.unwrap();
+    assert_eq!(read().await, b"nuevo");
+    let (_, listed) = store.list(path).await.unwrap();
+    let found = listed.iter().find(|e| e.name == NAME).unwrap();
+    if store.can_set_mode() {
+        assert_eq!(found.mode, Some(0o600), "conserva los permisos");
+    }
+    assert!(
+        !listed
+            .iter()
+            .any(|e| e.name.ends_with(".pudu-old") || e.name.starts_with("pudu parte.bin.5-"))
+    );
+    store.remove(&remote, false).await.unwrap();
 }
 
 #[tokio::test]
@@ -157,7 +264,7 @@ async fn sftp_and_scp() {
         .await;
     let from = tokio::fs::File::open(&file).await.unwrap();
     Store::Scp(root.clone())
-        .upload("/srv/web/conf", from, 1)
+        .upload("/srv/web/conf", 0, from, 1)
         .await
         .unwrap();
     let owner = root.exec("stat -c %U /srv/web/conf").await.unwrap();

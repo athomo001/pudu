@@ -136,7 +136,7 @@ impl Pudu {
     }
 
     /// Un ajuste activado por defecto se apaga creando el archivo `name`.
-    fn switch(&self, name: &'static str, label: &str, cx: &mut Context<Self>) -> Button {
+    pub(super) fn switch(&self, name: &'static str, label: &str, cx: &mut Context<Self>) -> Button {
         let on = self.dir.as_ref().is_some_and(|d| !d.join(name).exists());
         Button::new(name)
             .map(|b| if on { b.primary() } else { b.outline() })
@@ -169,6 +169,7 @@ impl Pudu {
             .child(div().text_2xl().child("Ajustes"))
             .child(self.switch("restore-off", "Restaurar pestañas al abrir", cx))
             .child(self.switch("splash-off", "Pantalla de carga", cx))
+            .child(self.update_settings(cx))
             .child(div().pt_3().text_2xl().child("Respaldo"))
             .child(note(
                 "Pudu guarda una copia cifrada al día, las últimas 7, en la carpeta «backups»."

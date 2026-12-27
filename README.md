@@ -66,6 +66,8 @@ Todo está en [**Releases**](https://github.com/athomo001/pudu/releases).
 
 Linux necesita Vulkan. Todavía nada está firmado: Windows SmartScreen mostrará un aviso.
 
+Pudu busca solo las versiones nuevas en Releases, las descarga, comprueba su huella SHA-256 y pregunta si quieres instalarlas. Se apaga en **Ajustes**.
+
 ## Cómo se usa
 
 1. Crea un vault (con contraseña maestra, o con la clave guardada en Windows).
@@ -92,10 +94,10 @@ Linux necesita Vulkan. Todavía nada está firmado: Windows SmartScreen mostrar�
 |---|---|
 | SSH, terminal, vaults, hosts, importación | Funciona en Windows |
 | RDP, VNC, FTP/FTPS, WebDAV, SCP, bases de datos, puertos | Probado contra servidores en contenedores (no contra Windows Server ni macOS) |
-| RDP | Sin audio, unidades ni Kerberos; portapapeles solo texto; resolución fija 1600×900 |
+| RDP | Sin audio, unidades ni Kerberos; portapapeles solo texto; resolución elegible en la pestaña (cambiarla reconecta) |
 | VNC | Contraseña VNC o sin autenticación; sin VeNCrypt (usa un salto SSH). Las tildes pueden llegar mal al portapapeles según el servidor |
 | SQL Server en solo lectura | El servidor no lo garantiza: Pudu solo admite `SELECT`/`WITH`. Usa un usuario de solo lectura |
-| Archivos | Sin sobrescribir, reanudar ni editar permisos; una copia a la vez. `sudo` probado solo en Alpine |
+| Archivos | Sobrescribe preguntando antes; una copia cortada sigue con «Reintentar» (subir por WebDAV empieza de cero; entre dos servidores se vuelve a descargar); permisos `chmod` de un elemento a la vez; hasta 3 copias simultáneas. `sudo` probado solo en Alpine |
 | Divisiones | Hasta 4 paneles, todos en fila o todos en columna |
 | Sesiones persistentes | Requieren `tmux` en el host (Linux); con él, el historial se recorre con sus atajos |
 | Iconos de distribución | Iniciales y color por sistema, sin logotipos; se detecta al conectar |

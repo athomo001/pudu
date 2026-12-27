@@ -1281,6 +1281,7 @@ impl Render for Pudu {
             .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
             .on_mouse_move(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
             .child(title_bar)
+            .children(self.update_bar(cx))
             .child(
                 div()
                     .flex()

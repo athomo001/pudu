@@ -5,6 +5,7 @@ mod session;
 mod settings;
 mod tools;
 mod tunnels;
+mod update;
 mod views;
 mod workspace;
 
@@ -139,6 +140,7 @@ pub struct Pudu {
     auto_ports: bool,
     workspace: workspace::Workspace,
     settings: settings::Settings,
+    update: update::Update,
     _appearance: Subscription,
     _session: [Task<()>; 2],
     _enter: Vec<Subscription>,
@@ -270,6 +272,7 @@ impl Pudu {
             auto_ports: true,
             workspace: Default::default(),
             settings: Default::default(),
+            update: Default::default(),
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
                 let appearance = *cx.global::<Appearance>();
                 if appearance.system {
@@ -295,6 +298,7 @@ impl Pudu {
         }
         app.start_splash(cx);
         app.restore_workspace(window, cx);
+        app.watch_updates(cx);
         app
     }
 
@@ -819,9 +823,10 @@ impl Pudu {
             Protocol::Vnc | Protocol::Rdp => {
                 let to = Destination {
                     protocol,
-                    route,
+                    route: Arc::new(route),
                     password,
                     known,
+                    size_file: self.dir.as_ref().map(|d| d.join("rdp-size")),
                 };
                 let view = cx.new(|cx| DesktopView::new(to, cx));
                 self.open_view(view, title, IconName::Monitor, Some(id), window, cx);
@@ -966,15 +971,16 @@ impl Pudu {
         self.set(&self.inputs.quick_password.clone(), "", window, cx);
         let to = Destination {
             protocol,
-            route: vec![Target {
+            route: Arc::new(vec![Target {
                 host: profile.host,
                 port: profile.port.unwrap_or(port),
                 user: profile.user.unwrap_or_default(),
                 secret: None,
                 key_file: None,
-            }],
+            }]),
             password,
             known,
+            size_file: self.dir.as_ref().map(|d| d.join("rdp-size")),
         };
         let view = cx.new(|cx| DesktopView::new(to, cx));
         self.open_view(view, title, IconName::Monitor, None, window, cx);

@@ -9,4 +9,5 @@ pub mod net;
 pub mod sponsor;
 pub mod ssh;
 mod tls;
+pub mod update;
 pub mod vault;

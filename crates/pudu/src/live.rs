@@ -12,7 +12,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use pudu_core::files::{self, Entry, Store, safe_name};
+use pudu_core::files::{self, Entry, Existing, Store, safe_name};
 use pudu_core::model::Target;
 use pudu_core::monitor::{self, Disk, Sample};
 use pudu_core::ssh::{Remote, SshError};
@@ -576,16 +576,28 @@ impl Live {
                     return cx.notify();
                 }
                 let target = this.child(&name);
+                let into = this.path.clone();
+                let Some(folder) = local.parent() else {
+                    return;
+                };
+                let folder = folder.to_string_lossy().replace('\\', "/");
                 this.transfer(
                     async move {
-                        let from = tokio::fs::File::open(&local)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let length = from.metadata().await.map_err(|e| e.to_string())?.len();
-                        store
-                            .upload(&target, from, length)
-                            .await
-                            .map_err(|e| format!("Subida incompleta: {e}"))?;
+                        let entry = Entry {
+                            name,
+                            ..Entry::default()
+                        };
+                        files::copy(
+                            &Store::Local,
+                            &folder,
+                            &entry,
+                            &store,
+                            &into,
+                            Existing::Refuse,
+                            Default::default(),
+                        )
+                        .await
+                        .map_err(|e| format!("Subida incompleta: {e}"))?;
                         Ok(format!("Subido a {target}"))
                     },
                     cx,

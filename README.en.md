@@ -66,6 +66,8 @@ Everything is on [**Releases**](https://github.com/athomo001/pudu/releases).
 
 Linux needs Vulkan. Nothing is signed yet: Windows SmartScreen will warn you.
 
+Pudu looks for new versions in Releases, downloads them, checks their SHA-256 and asks before installing. You can turn this off in **Settings** (**Ajustes**).
+
 ## Usage
 
 1. Create a vault (with a master password, or with a key kept by Windows).
@@ -92,10 +94,10 @@ JSON, CSV and `~/.ssh/config` imports show a preview before saving.
 |---|---|
 | SSH, terminal, vaults, hosts, import | Works on Windows |
 | RDP, VNC, FTP/FTPS, WebDAV, SCP, databases, port forwarding | Tested against containerised servers (not against Windows Server or macOS) |
-| RDP | No audio, drives or Kerberos; text-only clipboard; fixed 1600×900 resolution |
+| RDP | No audio, drives or Kerberos; text-only clipboard; resolution selectable in the tab (changing it reconnects) |
 | VNC | VNC password or no authentication; no VeNCrypt (use an SSH jump). Accented characters may arrive garbled in the clipboard, depending on the server |
 | SQL Server read-only | Not enforced by the server: Pudu only allows `SELECT`/`WITH`. Use a read-only user |
-| Files | No overwrite, resume or permission editing; one copy at a time. `sudo` tested on Alpine only |
+| Files | Overwrites after asking; an interrupted copy continues with **Reintentar** (WebDAV uploads start over; server-to-server downloads again); `chmod` one item at a time; up to 3 copies at once. `sudo` tested on Alpine only |
 | Remote monitor, Docker and processes | Not tested against a real server |
 | Split views | Up to 4 panes, all side by side or all stacked |
 | Persistent sessions | Need `tmux` on the (Linux) host; scrollback then goes through its shortcuts |

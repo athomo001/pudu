@@ -1,10 +1,12 @@
 //! Pestaña de escritorio remoto (RDP y VNC): pinta la imagen recibida y envía teclado y ratón.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::button::{Button as UiButton, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use pudu_core::desktop::{self, Button, Input, Key, Shared};
@@ -15,7 +17,32 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::terminal::{RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
 
+/// Resoluciones RDP que se ofrecen; «Ajustar» usa además el tamaño de la pestaña.
+const SIZES: [(u16, u16); 5] = [
+    (1280, 720),
+    (1366, 768),
+    (1600, 900),
+    (1920, 1080),
+    (2560, 1440),
+];
+
+fn parse_size(text: &str) -> Option<(u16, u16)> {
+    let (width, height) = text.trim().split_once('x')?;
+    let size: (u16, u16) = (width.parse().ok()?, height.parse().ok()?);
+    ((640..=8192).contains(&size.0) && (480..=8192).contains(&size.1)).then_some(size)
+}
+
+/// La última elegida; sin elección, 1600×900.
+fn saved_size(file: Option<&Path>) -> (u16, u16) {
+    file.and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|text| parse_size(&text))
+        .unwrap_or((1600, 900))
+}
+
 pub struct DesktopView {
+    /// Para reconectar al cambiar de resolución.
+    to: Destination,
+    size: (u16, u16),
     screen: Shared,
     input: mpsc::UnboundedSender<Input>,
     image: Option<Arc<RenderImage>>,
@@ -35,15 +62,19 @@ pub struct DesktopView {
 impl EventEmitter<TrustHost> for DesktopView {}
 
 /// `route` son los saltos y, al final, el escritorio de destino.
+#[derive(Clone)]
 pub struct Destination {
     pub protocol: Protocol,
-    pub route: Vec<Target>,
+    pub route: Arc<Vec<Target>>,
     pub password: String,
     pub known: BTreeMap<String, String>,
+    /// Dónde recordar la resolución elegida.
+    pub size_file: Option<PathBuf>,
 }
 
 async fn session(
     to: Destination,
+    size: (u16, u16),
     screen: Shared,
     input: mpsc::UnboundedReceiver<Input>,
 ) -> Result<(), SshError> {
@@ -52,9 +83,10 @@ async fn session(
         route,
         password,
         known,
+        ..
     } = to;
     let link = net::open(&route, &known).await?;
-    let Some(target) = route.into_iter().next_back() else {
+    let Some(target) = route.last() else {
         return Ok(());
     };
     if protocol == Protocol::Vnc {
@@ -64,12 +96,12 @@ async fn session(
         .get(&format!("tls:{}:{}", target.host, target.port))
         .cloned();
     let rdp = desktop::Rdp {
-        host: target.host,
+        host: target.host.clone(),
         port: target.port,
-        user: target.user,
+        user: target.user.clone(),
         password,
         pinned,
-        size: (1600, 900),
+        size,
     };
     desktop::rdp(link, rdp, screen, input).await
 }
@@ -115,6 +147,8 @@ fn key_of(key: &Keystroke) -> Option<Key> {
 
 impl DesktopView {
     pub fn new(to: Destination, cx: &mut Context<Self>) -> Self {
+        let size = saved_size(to.size_file.as_deref());
+        let keep = to.clone();
         let screen = Shared::default();
         let (input, commands) = mpsc::unbounded_channel();
         let exposed = to.protocol == Protocol::Vnc && to.route.len() == 1;
@@ -126,7 +160,7 @@ impl DesktopView {
                 runtime.spawn_blocking(move || {
                     handle.block_on(async move {
                         let result = tokio::select! {
-                            result = session(to, screen, commands) => Some(result),
+                            result = session(to, size, screen, commands) => Some(result),
                             // Se cerró la pestaña: se abandona la conexión.
                             () = done.closed() => None,
                         };
@@ -168,6 +202,8 @@ impl DesktopView {
             }
         });
         DesktopView {
+            to: keep,
+            size,
             screen,
             input,
             image: None,
@@ -181,6 +217,60 @@ impl DesktopView {
             shared: String::new(),
             _frames: frames,
         }
+    }
+
+    /// Guarda la resolución y vuelve a conectar; el servidor conserva la sesión.
+    fn resize(&mut self, size: (u16, u16), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = &self.to.size_file
+            && let Err(error) = std::fs::write(file, format!("{}x{}", size.0, size.1))
+        {
+            self.status = Some(format!("No se guardó la resolución: {error}"));
+            cx.notify();
+            return;
+        }
+        if let Some(image) = self.image.take() {
+            cx.drop_image(image, None);
+        }
+        // La pestaña guarda este foco: tiene que seguir siendo el mismo.
+        let focus = self.focus.clone();
+        *self = Self::new(self.to.clone(), cx);
+        self.focus = focus;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Tamaño de la pestaña, con ancho par como pide RDP.
+    fn fitted(&self) -> (u16, u16) {
+        let side = |v: Pixels, least: f32| f32::from(v).clamp(least, 8192.) as u16;
+        let width = side(self.bounds.size.width, 640.);
+        (width - width % 2, side(self.bounds.size.height, 480.))
+    }
+
+    fn resolution_bar(&self, cx: &mut Context<Self>) -> Div {
+        let choice = |id: usize, label: String, on: bool| {
+            let button = UiButton::new(("resolution", id)).xsmall().label(label);
+            if on { button.primary() } else { button.ghost() }
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().muted_foreground)
+            .child("Resolución")
+            .children(SIZES.iter().enumerate().map(|(i, &size)| {
+                choice(i, format!("{}×{}", size.0, size.1), size == self.size)
+                    .on_click(cx.listener(move |this, _, window, cx| this.resize(size, window, cx)))
+            }))
+            .child(
+                choice(SIZES.len(), "Ajustar a la ventana".into(), false).on_click(
+                    cx.listener(|this, _, window, cx| this.resize(this.fitted(), window, cx)),
+                ),
+            )
     }
 
     /// Convierte la última imagen en una textura, solo si cambió.
@@ -445,6 +535,10 @@ impl Render for DesktopView {
             .flex_col()
             .size_full()
             .bg(rgb(0x000000))
+            // En VNC la resolución la fija el servidor.
+            .when(self.to.protocol == Protocol::Rdp, |d| {
+                d.child(self.resolution_bar(cx))
+            })
             .when(self.exposed, |d| {
                 d.child(
                     div()
@@ -467,5 +561,19 @@ impl Render for DesktopView {
                     .child(status)
             }))
             .child(surface.child(measure).children(picture))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_size, saved_size};
+
+    #[test]
+    fn reads_only_usable_resolutions() {
+        assert_eq!(parse_size("1920x1080\n"), Some((1920, 1080)));
+        for bad in ["", "1920", "100x100", "99999x900", "axb"] {
+            assert_eq!(parse_size(bad), None);
+        }
+        assert_eq!(saved_size(None), (1600, 900));
     }
 }
