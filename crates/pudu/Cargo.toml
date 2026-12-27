@@ -11,7 +11,7 @@ repository = "https://github.com/athomo001/pudu"
 alacritty_terminal = "0.26.0"
 anyhow = "1.0.105"
 directories = "6.0.0"
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 image = { version = "0.25", default-features = false }
 pudu-core = { path = "../pudu-core" }
 russh-sftp = "4.0.0"
