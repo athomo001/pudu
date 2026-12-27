@@ -44,6 +44,8 @@ pub enum VaultError {
     Crypto,
     #[error("almacén de credenciales del sistema: {0}")]
     Keystore(String),
+    #[error("el archivo cambió en otro equipo; se recargó y hay que repetir el cambio")]
+    Changed,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -102,6 +104,8 @@ pub struct Vault {
     path: PathBuf,
     header: Vec<u8>,
     key: Key,
+    /// Nonce de lo último leído o escrito: si el del archivo es otro, lo escribió alguien más.
+    seen: [u8; NONCE],
     pub data: Data,
 }
 
@@ -112,10 +116,11 @@ impl Vault {
         }
         let key: Key = Zeroizing::new(random()?);
         let header = wrap(&key, unlock)?;
-        let vault = Vault {
+        let mut vault = Vault {
             path,
             header,
             key,
+            seen: [0; NONCE],
             data,
         };
         vault.save()?;
@@ -147,29 +152,75 @@ impl Vault {
             &bytes[..HEADER],
         )?);
         let data = serde_json::from_slice(&plain).map_err(|_| VaultError::Corrupt)?;
+        let mut seen = [0; NONCE];
+        seen.copy_from_slice(&bytes[HEADER..HEADER + NONCE]);
         Ok(Vault {
             path,
             header: bytes[..HEADER].to_vec(),
             key,
+            seen,
             data,
         })
     }
 
-    /// Escritura atómica: temporal, `sync_all` y rename.
-    pub fn save(&self) -> Result<(), VaultError> {
+    /// Vuelve a leer el archivo si otro equipo lo cambió (carpeta sincronizada).
+    pub fn refresh(&mut self) -> Result<bool, VaultError> {
+        let bytes = fs::read(&self.path)?;
+        check_header(&bytes)?;
+        if bytes[HEADER..HEADER + NONCE] == self.seen {
+            return Ok(false);
+        }
+        // Falla si allá cambiaron la contraseña: hay que volver a desbloquear.
+        let plain = Zeroizing::new(decrypt(
+            &self.key,
+            &bytes[HEADER..HEADER + NONCE],
+            &bytes[HEADER + NONCE..],
+            &bytes[..HEADER],
+        )?);
+        self.data = serde_json::from_slice(&plain).map_err(|_| VaultError::Corrupt)?;
+        self.header = bytes[..HEADER].to_vec();
+        self.seen.copy_from_slice(&bytes[HEADER..HEADER + NONCE]);
+        Ok(true)
+    }
+
+    /// Copia protegida con `password`, sirva o no la clave de este equipo. No sobrescribe.
+    pub fn export(&self, path: PathBuf, password: &str) -> Result<(), VaultError> {
+        if path.exists() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        let header = wrap(&self.key, Unlock::Password(password))?;
+        self.write(&path, &header).map(drop)
+    }
+
+    /// Escritura atómica: temporal, `sync_all` y rename. No pisa lo que escribió otro equipo.
+    pub fn save(&mut self) -> Result<(), VaultError> {
+        match fs::read(&self.path) {
+            Ok(bytes)
+                if bytes.len() >= HEADER + NONCE && bytes[HEADER..HEADER + NONCE] != self.seen =>
+            {
+                return Err(VaultError::Changed);
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        self.seen = self.write(&self.path, &self.header)?;
+        Ok(())
+    }
+
+    fn write(&self, path: &Path, header: &[u8]) -> Result<[u8; NONCE], VaultError> {
         let plain =
             Zeroizing::new(serde_json::to_vec(&self.data).map_err(|_| VaultError::Corrupt)?);
         let nonce: [u8; NONCE] = random()?;
-        let body = encrypt(&self.key, &nonce, &plain, &self.header)?;
-        let tmp = self.path.with_extension("tmp");
+        let body = encrypt(&self.key, &nonce, &plain, header)?;
+        let tmp = path.with_extension("tmp");
         let mut file = fs::File::create(&tmp)?;
-        for part in [&self.header[..], &nonce, &body] {
+        for part in [header, &nonce, &body] {
             file.write_all(part)?;
         }
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, &self.path)?;
-        Ok(())
+        fs::rename(&tmp, path)?;
+        Ok(nonce)
     }
 
     /// Cambia contraseña o modo sin recifrar la clave de datos.
@@ -302,6 +353,25 @@ mod tests {
                 .name,
             "Cliente A"
         );
+    }
+
+    #[test]
+    fn export_and_foreign_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.pudu");
+        let mut mine = Vault::create(path.clone(), Unlock::OsKey(&[7; 32]), data()).unwrap();
+        let copy = dir.path().join("copia.pudu");
+        mine.export(copy.clone(), "portable").unwrap();
+        assert!(mine.export(copy.clone(), "portable").is_err());
+        let opened = Vault::open(copy, Unlock::Password("portable")).unwrap();
+        assert_eq!(opened.data.name, "Cliente A");
+        let mut other = Vault::open(path, Unlock::OsKey(&[7; 32])).unwrap();
+        other.data.name = "Otro equipo".into();
+        other.save().unwrap();
+        assert!(matches!(mine.save(), Err(VaultError::Changed)));
+        assert!(mine.refresh().unwrap());
+        assert_eq!(mine.data.name, "Otro equipo");
+        mine.save().unwrap();
     }
 
     #[test]

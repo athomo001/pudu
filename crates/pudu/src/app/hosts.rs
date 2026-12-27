@@ -118,6 +118,7 @@ impl Pudu {
         }
         self.editing = None;
         self.host_env = Env::None;
+        self.host_persistent = false;
         self.protocol = Protocol::Ssh;
         self.picking_protocol = false;
     }
@@ -152,7 +153,9 @@ impl Pudu {
                 .map(|i| i.name.clone())
                 .unwrap_or_default(),
         ];
+        let persistent = profile.persistent;
         (self.protocol, self.host_env) = (profile.protocol, profile.env);
+        self.host_persistent = persistent;
         self.editing = Some(id);
         for (input, value) in self.host_fields().iter().zip(values) {
             self.set(input, &value, window, cx);
@@ -223,6 +226,7 @@ impl Pudu {
         profile.key_file = (ssh && !key_file.is_empty()).then(|| key_file.to_string());
         (profile.jump, profile.group, profile.identity) = (jump, group, identity);
         profile.env = self.host_env;
+        profile.persistent = ssh && self.host_persistent;
 
         self.edit(|data| {
             // El campo manda sobre una contraseña guardada; una clave importada se conserva.

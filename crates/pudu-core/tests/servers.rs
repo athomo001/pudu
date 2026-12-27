@@ -10,11 +10,12 @@ use std::time::Duration;
 use pudu_core::db;
 use pudu_core::desktop::{self, Input, Key, Shared};
 use pudu_core::files::{self, Server, Store};
-use pudu_core::model::{Secret, Target};
+use pudu_core::model::{Secret, Target, TunnelKind};
+use pudu_core::monitor;
 use pudu_core::net;
 use pudu_core::ssh;
 use pudu_core::ssh::{Remote, Session, SshError};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 const PASSWORD: &str = "prueba-123";
@@ -434,5 +435,117 @@ async fn port_forwarding() {
     socket.read_exact(&mut greeting).await.unwrap();
     assert_eq!(&greeting, b"RFB ");
     drop(listener);
+    running.abort();
+}
+
+#[tokio::test]
+#[ignore = "necesita los contenedores de prueba"]
+async fn saved_tunnels() {
+    let mut known = BTreeMap::new();
+    let (session, _) = trusting(&mut known, |known| async move {
+        Session::connect(&[jump()], |host| known.get(host).cloned(), 80, 24).await
+    })
+    .await;
+    drop(session);
+    // SOCKS: el destino lo elige el cliente y se resuelve en el servidor.
+    let socks = net::start(&[jump()], &known, TunnelKind::Dynamic, 0, "")
+        .await
+        .unwrap();
+    let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", socks.port))
+        .await
+        .unwrap();
+    let request = [&[5, 1, 0, 5, 1, 0, 3, 9][..], b"localhost", &[0x17, 0x0c]].concat();
+    socket.write_all(&request).await.unwrap();
+    let mut answer = [0; 16];
+    socket.read_exact(&mut answer).await.unwrap();
+    assert_eq!((answer[3], &answer[12..]), (0, &b"RFB "[..]));
+    // Remoto: lo que llega al puerto del servidor vuelve a un servicio de aquí.
+    let service = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let here = format!("127.0.0.1:{}", service.local_addr().unwrap().port());
+    let reverse = net::start(&[jump()], &known, TunnelKind::Remote, 0, &here)
+        .await
+        .unwrap();
+    let back = ssh::open(&[jump()], |host| known.get(host).cloned())
+        .await
+        .unwrap();
+    let mut stream = back
+        .forward("127.0.0.1".into(), reverse.port)
+        .await
+        .unwrap();
+    let (mut accepted, _) = service.accept().await.unwrap();
+    accepted.write_all(b"pudu").await.unwrap();
+    let mut got = [0; 4];
+    stream.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"pudu");
+}
+
+#[tokio::test]
+#[ignore = "necesita los contenedores de prueba"]
+async fn linux_monitor_ports_processes_and_kill() {
+    let mut known = BTreeMap::new();
+    let (session, _) = trusting(&mut known, |known| async move {
+        Session::connect(&[jump()], |host| known.get(host).cloned(), 80, 24).await
+    })
+    .await;
+    drop(session);
+    let remote = ssh::open(&[jump()], |host| known.get(host).cloned())
+        .await
+        .unwrap();
+    assert!(!monitor::is_windows(&remote).await);
+    let banner = remote.banner().await;
+    assert!(banner.starts_with("SSH-2.0-"), "{banner:?}");
+    assert_eq!(monitor::device_by_banner(&banner), None);
+    let sample = monitor::sample(&remote, false).await.unwrap();
+    assert!(
+        sample.mem_total > 0 && sample.ports.contains(&5900),
+        "{:?}",
+        sample.ports
+    );
+    let pid = remote
+        .exec("sleep 60 >/dev/null 2>&1 & echo $!")
+        .await
+        .unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let running = |list: Vec<monitor::Process>| list.iter().any(|p| p.pid == pid);
+    assert!(running(monitor::processes(&remote, false).await.unwrap()));
+    remote
+        .exec(&monitor::kill_command(pid, false, false))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!running(monitor::processes(&remote, false).await.unwrap()));
+}
+
+#[tokio::test]
+#[ignore = "necesita los contenedores de prueba"]
+async fn persistent_shell_without_tmux_falls_back_and_os_is_detected() {
+    let mut known = BTreeMap::new();
+    let (session, _) = trusting(&mut known, |known| async move {
+        let find = |host: &str| known.get(host).cloned();
+        Session::connect_in(&[jump()], find, 80, 24, Some("pudu-1")).await
+    })
+    .await;
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let (output, mut seen) = mpsc::unbounded_channel();
+    let running = tokio::spawn(session.run(receiver, move |bytes| {
+        let _ = output.send(bytes.to_vec());
+    }));
+    sender
+        .send(ssh::Input::Data(b"echo pudu-$((40+2))\n".to_vec()))
+        .ok()
+        .unwrap();
+    let mut text = Vec::new();
+    let answered = async {
+        while !String::from_utf8_lossy(&text).contains("pudu-42") {
+            text.extend(seen.recv().await.expect("la sesión se cerró"));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), answered)
+        .await
+        .unwrap();
+    let sample = monitor::sample(&Remote::new(sender.clone()), false)
+        .await
+        .unwrap();
+    assert!(!sample.os.is_empty(), "sin distribución");
     running.abort();
 }

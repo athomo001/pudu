@@ -19,6 +19,7 @@ pub struct Data {
     /// `host:puerto` -> clave pública del servidor en formato OpenSSH.
     pub known_hosts: BTreeMap<String, String>,
     pub snippets: Vec<Snippet>,
+    pub tunnels: Vec<Tunnel>,
     pub(crate) next_id: Id,
 }
 
@@ -103,6 +104,40 @@ pub struct Snippet {
     pub command: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum TunnelKind {
+    /// `ssh -L`: un puerto de este equipo llega al destino a través del host.
+    #[default]
+    Local,
+    /// `ssh -R`: un puerto del host llega al destino a través de este equipo.
+    Remote,
+    /// `ssh -D`: proxy SOCKS5 en este equipo que sale por el host.
+    Dynamic,
+}
+
+/// Regla de túnel guardada.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tunnel {
+    pub id: Id,
+    pub name: String,
+    pub kind: TunnelKind,
+    /// Perfil SSH por el que pasa.
+    pub host: Id,
+    /// Puerto que escucha; 0 = automático.
+    pub port: u16,
+    /// `host:puerto`; vacío en [`TunnelKind::Dynamic`].
+    pub destination: String,
+}
+
+/// `host:puerto`, con IPv6 entre corchetes.
+pub fn parse_destination(text: &str) -> Option<(String, u16)> {
+    let (host, port) = text.trim().rsplit_once(':')?;
+    let port = port.parse().ok().filter(|p| *p > 0)?;
+    let host = host.trim_matches(['[', ']']);
+    (!host.is_empty()).then(|| (host.to_string(), port))
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -124,6 +159,10 @@ pub struct Profile {
     pub favorite: bool,
     /// Segundos Unix de la última conexión; 0 = nunca.
     pub last_used: u64,
+    /// Identificador de `/etc/os-release` (o `windows`), detectado al conectar.
+    pub os: String,
+    /// La terminal vive en `tmux` en el host y sobrevive a la desconexión.
+    pub persistent: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -202,6 +241,7 @@ impl Data {
             self.secrets.remove(&secret);
         }
         self.profiles.retain(|p| p.id != id);
+        self.tunnels.retain(|t| t.host != id);
         let jumps = self.profiles.iter_mut().map(|p| &mut p.jump);
         for jump in jumps.chain(self.groups.iter_mut().map(|g| &mut g.jump)) {
             if *jump == Some(id) {
@@ -368,6 +408,14 @@ mod tests {
     }
 
     #[test]
+    fn destinations() {
+        assert_eq!(parse_destination(" [::1]:80 "), Some(("::1".into(), 80)));
+        for bad in ["host", ":80", "host:0", "host:70000"] {
+            assert_eq!(parse_destination(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn route_inherits_and_detects_cycles() {
         let mut data = Data::default();
         data.secrets.insert(9, Secret::Password("s".into()));
@@ -425,7 +473,12 @@ mod tests {
         assert_eq!(data.secrets.len(), 2);
         assert_eq!(data.env_of(&data.profiles[1]), Env::Production);
         data.profiles[1].jump = Some(3);
+        data.tunnels.push(Tunnel {
+            host: 3,
+            ..Tunnel::default()
+        });
         data.remove_profile(3);
+        assert!(data.tunnels.is_empty());
         assert_eq!(data.profiles[0].jump, None);
         assert_eq!(data.secrets.len(), 1);
         data.remove_group(2);

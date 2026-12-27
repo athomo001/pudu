@@ -11,6 +11,7 @@ use gpui_kit::*;
 use pudu_core::import::Preview;
 use pudu_core::model::{Data, Env, Profile, Protocol};
 
+use super::workspace;
 use super::{Panel, Pudu};
 use crate::brand::pudu;
 
@@ -186,6 +187,30 @@ impl Pudu {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.panel = Panel::Manage;
+                    cx.notify();
+                })),
+            )
+            .child(
+                item(
+                    "nav-tunnels",
+                    "Túneles",
+                    IconName::ArrowLeftRight,
+                    matches!(self.panel, Panel::Tunnels),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.panel = Panel::Tunnels;
+                    cx.notify();
+                })),
+            )
+            .child(
+                item(
+                    "nav-settings",
+                    "Ajustes y respaldo",
+                    IconName::Settings,
+                    matches!(self.panel, Panel::Settings),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.panel = Panel::Settings;
                     cx.notify();
                 })),
             )
@@ -464,6 +489,7 @@ impl Pudu {
             "Marcar como favorito"
         };
         let initials: String = profile.name.chars().take(2).collect();
+        let distro = workspace::distro(&profile.os);
         let kind = match profile.protocol {
             Protocol::Ssh => "SSH",
             Protocol::Web => "WEB",
@@ -523,7 +549,7 @@ impl Pudu {
                     .justify_center()
                     .size(px(44.))
                     .rounded_full()
-                    .bg(tint(&profile.name))
+                    .bg(distro.map_or_else(|| tint(&profile.name), |d| rgb(d.2)))
                     .text_color(rgb(0xffffff))
                     .text_lg()
                     .font_weight(FontWeight::BOLD)
@@ -531,7 +557,14 @@ impl Pudu {
                     .when(env != Env::None, |d| {
                         d.border_3().border_color(env_color(env))
                     })
-                    .child(initials.to_uppercase()),
+                    .map(|d| match distro {
+                        Some((.., Some(logo))) => {
+                            d.child(svg().path(logo).size(px(26.)).text_color(rgb(0xffffff)))
+                        }
+                        Some((_, "", ..)) => d.child(Icon::new(IconName::Server)),
+                        Some((_, mark, ..)) => d.child(mark),
+                        None => d.child(initials.to_uppercase()),
+                    }),
             )
             .child(
                 div()
@@ -548,7 +581,10 @@ impl Pudu {
                     .text_center()
                     .text_xs()
                     .text_color(muted)
-                    .child(endpoint),
+                    .child(match distro {
+                        Some((name, ..)) => format!("{name} · {endpoint}"),
+                        None => endpoint,
+                    }),
             )
             .child(
                 div()
@@ -847,7 +883,31 @@ impl Pudu {
                 .child(Input::new(&i.key_file))
                 .child(Input::new(&i.identity))
                 .child(section("RED"))
-                .child(Input::new(&i.jump)),
+                .child(Input::new(&i.jump))
+                .child(section("SESIÓN"))
+                .child(
+                    Button::new("persistent")
+                        .map(|b| {
+                            if self.host_persistent {
+                                b.primary()
+                            } else {
+                                b.outline()
+                            }
+                        })
+                        .label(if self.host_persistent {
+                            "Persistente con tmux: sí"
+                        } else {
+                            "Persistente con tmux: no"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.host_persistent = !this.host_persistent;
+                            cx.notify();
+                        })),
+                )
+                .child(hint(
+                    "La terminal sigue viva en el servidor si se corta. Requiere tmux allá.",
+                    cx,
+                )),
             Protocol::Ftp | Protocol::WebDav => form
                 .child(section("AUTENTICACIÓN"))
                 .child(password())
@@ -1025,6 +1085,10 @@ impl Pudu {
                     ""
                 };
                 let kind = e.profile.protocol.label();
+                let secret = match e.tunnels.len() {
+                    0 => secret.to_string(),
+                    count => format!("{secret} · túneles: {count}"),
+                };
                 div().child(format!(
                     "{} → {} ({kind}{secret})",
                     e.profile.name, e.profile.host
@@ -1084,11 +1148,7 @@ impl Render for Pudu {
             _ => None,
         };
         let content = if let Some(view) = terminal {
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .child(view)
-                .into_any_element()
+            self.panes(view, cx)
         } else {
             let vault = self.current_vault();
             let locked = vault.is_none() && !self.vaults.is_empty();
@@ -1108,10 +1168,17 @@ impl Render for Pudu {
                     Some(form().child(title("Apariencia")).child(self.themes(cx)))
                 }
                 (Panel::Sponsor, _) => Some(self.sponsor_panel(cx)),
+                (Panel::Tunnels, Some(vault)) => Some(self.tunnel_form(&vault.data, cx)),
+                (Panel::Settings, Some(_)) => Some(self.settings_panel(cx)),
                 _ => None,
             };
             let centered = gate.is_some();
-            let body = gate.or_else(|| vault.map(|v| self.hosts(&v.data, cx)));
+            let body = gate.or_else(|| {
+                vault.map(|v| match self.panel {
+                    Panel::Tunnels => self.tunnel_list(&v.data, cx),
+                    _ => self.hosts(&v.data, cx),
+                })
+            });
             let list = div()
                 .id("content")
                 .flex_1()
@@ -1223,5 +1290,6 @@ impl Render for Pudu {
                     .child(center),
             )
             .children(status)
+            .children(self.splash(cx))
     }
 }

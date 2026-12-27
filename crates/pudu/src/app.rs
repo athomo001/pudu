@@ -1,8 +1,12 @@
 //! Ventana principal: vaults, hosts y pestañas.
 
 mod hosts;
+mod session;
+mod settings;
 mod tools;
+mod tunnels;
 mod views;
+mod workspace;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,6 +50,7 @@ struct Tab {
     opened: Instant,
     /// Reenvíos de puertos abiertos en esta sesión; se cierran con la pestaña.
     forwards: Vec<(String, net::Listener)>,
+    stats: session::Stats,
     _trust: Option<Subscription>,
 }
 
@@ -62,6 +67,8 @@ enum Panel {
     Manage,
     Themes,
     Sponsor,
+    Tunnels,
+    Settings,
     Import(Preview),
     Terminal(EntityId),
 }
@@ -95,6 +102,10 @@ struct Inputs {
     token: Entity<InputState>,
     local_port: Entity<InputState>,
     destination: Entity<InputState>,
+    tunnel_name: Entity<InputState>,
+    tunnel_host: Entity<InputState>,
+    tunnel_port: Entity<InputState>,
+    tunnel_destination: Entity<InputState>,
     notes: Entity<TextareaState>,
 }
 
@@ -117,11 +128,19 @@ pub struct Pudu {
     picking_protocol: bool,
     editing: Option<Id>,
     host_env: Env,
+    host_persistent: bool,
     group_env: Env,
+    tunnels: tunnels::Tunnels,
     /// Ausente si no hay carpeta de datos donde recordar el estado.
     sponsor: Option<Sponsor>,
     last_activity: Instant,
     _idle: Task<()>,
+    /// Reenviar solos los puertos que escucha el host.
+    auto_ports: bool,
+    workspace: workspace::Workspace,
+    settings: settings::Settings,
+    _appearance: Subscription,
+    _session: [Task<()>; 2],
     _enter: Vec<Subscription>,
 }
 
@@ -164,6 +183,10 @@ impl Pudu {
             token: field("Token de desbloqueo (PUD1.…)", false),
             local_port: field("Puerto local (vacío: automático)", false),
             destination: field("Destino visto desde el host, p. ej. localhost:5432", false),
+            tunnel_name: field("Nombre del túnel", false),
+            tunnel_host: field("Host SSH por el que pasa (nombre)", false),
+            tunnel_port: field("Puerto que escucha (vacío: automático)", false),
+            tunnel_destination: field("Destino, p. ej. localhost:5432", false),
             notes: cx.new(|cx| TextareaState::new(window, cx).rows(12)),
         };
 
@@ -238,12 +261,28 @@ impl Pudu {
             picking_protocol: false,
             editing: None,
             host_env: Env::None,
+            host_persistent: false,
             group_env: Env::None,
+            tunnels: Default::default(),
             sponsor: None,
             last_activity: Instant::now(),
             _idle: idle,
+            auto_ports: true,
+            workspace: Default::default(),
+            settings: Default::default(),
+            _appearance: cx.observe_window_appearance(window, |_, window, cx| {
+                let appearance = *cx.global::<Appearance>();
+                if appearance.system {
+                    brand::apply_theme(appearance, window, cx);
+                }
+            }),
+            _session: Self::watch_session(cx),
             _enter: enter,
         };
+        app.auto_ports = app
+            .dir
+            .as_ref()
+            .is_none_or(|d| !d.join("auto-ports-off").exists());
         app.sponsor = app.dir.as_ref().and_then(|d| Sponsor::load(d).ok());
         let appearance = app.load_appearance();
         brand::apply_theme(appearance, window, cx);
@@ -254,6 +293,8 @@ impl Pudu {
             app.panel = Panel::NewVault;
             app.set(&app.inputs.name.clone(), "Personal", window, cx);
         }
+        app.start_splash(cx);
+        app.restore_workspace(window, cx);
         app
     }
 
@@ -264,8 +305,10 @@ impl Pudu {
             .as_ref()
             .and_then(|d| std::fs::read_to_string(d.join("appearance")).ok());
         let mut fields = text.as_deref().unwrap_or_default().split_whitespace();
+        let mode = fields.next();
         Appearance {
-            dark: fields.next() != Some("light"),
+            dark: mode != Some("light"),
+            system: mode == Some("system"),
             accent: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
     }
@@ -277,7 +320,11 @@ impl Pudu {
         cx: &mut Context<Self>,
     ) {
         brand::apply_theme(appearance, window, cx);
-        let mode = if appearance.dark { "dark" } else { "light" };
+        let mode = match (appearance.system, appearance.dark) {
+            (true, _) => "system",
+            (false, true) => "dark",
+            (false, false) => "light",
+        };
         if let Some(dir) = &self.dir
             && let Err(e) = std::fs::write(
                 dir.join("appearance"),
@@ -310,13 +357,17 @@ impl Pudu {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir.join("vaults"))
-            .map_err(|e| e.to_string())?
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .filter(|path| path.extension().is_some_and(|e| e == "pudu"))
-            .collect();
-        paths.sort();
+        let mut paths = settings::vault_files(&dir.join("vaults")).map_err(|e| e.to_string())?;
         let mut errors = Vec::new();
+        if let Err(e) = settings::back_up(&dir, &paths) {
+            errors.push(format!("Respaldo automático: {e}"));
+        }
+        if let Some(folder) = settings::sync_folder(&dir) {
+            match settings::vault_files(&folder) {
+                Ok(found) => paths.extend(found),
+                Err(e) => errors.push(format!("{}: {e}", folder.display())),
+            }
+        }
         for path in paths {
             let opened = vault::needs_password(&path).and_then(|password| {
                 let open = if password {
@@ -367,11 +418,19 @@ impl Pudu {
 
     /// Modifica el vault activo y lo guarda; si no se puede guardar, se informa.
     fn edit<R>(&mut self, change: impl FnOnce(&mut Data) -> R) -> Option<R> {
-        let vault = self.vaults.get_mut(self.current)?.open.as_mut()?;
+        let slot = self.vaults.get_mut(self.current)?;
+        let vault = slot.open.as_mut()?;
+        // Primero lo que haya escrito otro equipo, para no pisarlo.
+        if let Err(error) = vault.refresh() {
+            self.message = Some(format!("No se pudo releer el vault: {error}"));
+            return None;
+        }
         let result = change(&mut vault.data);
         if let Err(error) = vault.save() {
             self.message = Some(format!("No se pudo guardar el vault: {error}"));
         }
+        // Borrar un host o una regla apaga su túnel.
+        self.tunnels.keep(&slot.path, &vault.data.tunnels);
         Some(result)
     }
 
@@ -502,6 +561,7 @@ impl Pudu {
                     }
                 }
                 this.clear_secrets(window, cx);
+                this.restore_workspace(window, cx);
                 cx.notify();
             })
         })
@@ -514,6 +574,8 @@ impl Pudu {
         for slot in self.vaults.iter_mut().filter(|v| v.password) {
             slot.open = None;
             self.tabs.retain(|tab| tab.vault != slot.path);
+            self.tunnels.keep(&slot.path, &[]);
+            self.workspace.locked(&slot.path);
         }
         self.panel = Panel::Hosts;
         self.deleting = None;
@@ -529,6 +591,10 @@ impl Pudu {
             &self.inputs.snippet_command,
             &self.inputs.local_port,
             &self.inputs.destination,
+            &self.inputs.tunnel_name,
+            &self.inputs.tunnel_host,
+            &self.inputs.tunnel_port,
+            &self.inputs.tunnel_destination,
         ] {
             self.set(input, "", window, cx);
         }
@@ -594,7 +660,8 @@ impl Pudu {
         let (view, route, icon, trust) = match route {
             None => (cx.new(TerminalView::local), None, IconName::Terminal, None),
             Some((title, route)) => {
-                let view = cx.new(|cx| TerminalView::ssh(title, route.clone(), known, cx));
+                let tmux = self.tmux_name(profile);
+                let view = cx.new(|cx| TerminalView::ssh(title, route.clone(), known, tmux, cx));
                 let trust = cx.subscribe_in(&view, window, Self::trust);
                 (view, Some(route), IconName::Server, Some(trust))
             }
@@ -611,6 +678,7 @@ impl Pudu {
             env: Env::None,
             opened: Instant::now(),
             forwards: Vec::new(),
+            stats: Default::default(),
             _trust: trust,
         };
         self.push_tab(tab, window, cx);
@@ -656,6 +724,7 @@ impl Pudu {
             env: Env::None,
             opened: Instant::now(),
             forwards: Vec::new(),
+            stats: Default::default(),
             _trust: Some(trust),
         };
         self.push_tab(tab, window, cx);
@@ -811,6 +880,7 @@ impl Pudu {
             env: Env::None,
             opened: Instant::now(),
             forwards: Vec::new(),
+            stats: Default::default(),
             _trust: Some(Subscription::join(trust, open)),
         };
         self.push_tab(tab, window, cx);

@@ -40,7 +40,16 @@ pub enum SshError {
     Ssh(#[from] russh::Error),
 }
 
+/// Destino local de las conexiones que el servidor devuelve (`ssh -R`).
+type Incoming = Arc<Mutex<Option<(String, u16)>>>;
+
+/// Con qué se anuncia el servidor, p. ej. `SSH-2.0-ROSSSH`.
+type Banner = Arc<Mutex<String>>;
+
 struct Verifier {
+    banner: Banner,
+    /// Vacío salvo en un túnel remoto: así el servidor no puede abrir canales no pedidos.
+    incoming: Incoming,
     host: String,
     /// Clave que el vault tiene registrada para este host.
     known: Option<String>,
@@ -72,6 +81,18 @@ impl Verifier {
 impl client::Handler for Verifier {
     type Error = russh::Error;
 
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        _names: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Ok(mut banner) = self.banner.lock() {
+            *banner = String::from_utf8_lossy(session.remote_sshid()).into_owned();
+        }
+        Ok(())
+    }
+
     async fn check_server_key(
         &mut self,
         presented: &PublicKeyOrCertificate,
@@ -90,6 +111,33 @@ impl client::Handler for Verifier {
             }
         })
     }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let destination = self.incoming.lock().ok().and_then(|slot| slot.clone());
+        // Soltar `reply` sin aceptar rechaza el canal.
+        let Some(destination) = destination else {
+            return Ok(());
+        };
+        // Aparte: conectar aquí frenaría toda la sesión.
+        tokio::spawn(async move {
+            let Ok(mut socket) = tokio::net::TcpStream::connect(destination).await else {
+                return;
+            };
+            reply.accept().await;
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+        });
+        Ok(())
+    }
 }
 
 /// Clave con la que se registra un host en el vault.
@@ -105,6 +153,7 @@ pub enum Input {
     },
     /// Pide otro canal sobre la misma conexión (monitor, SFTP).
     Channel(oneshot::Sender<Result<russh::Channel<client::Msg>, russh::Error>>),
+    Banner(oneshot::Sender<String>),
     /// Canal TCP hacia `host:puerto` visto desde el servidor (reenvío de puertos).
     Forward {
         host: String,
@@ -133,6 +182,11 @@ const SFTP_SERVER: &str = "for p in /usr/lib/openssh/sftp-server /usr/libexec/op
 impl Remote {
     pub fn new(input: mpsc::UnboundedSender<Input>) -> Self {
         Remote { input, sudo: None }
+    }
+
+    /// La conexión ya terminó.
+    pub fn is_closed(&self) -> bool {
+        self.input.is_closed()
     }
 
     pub fn is_elevated(&self) -> bool {
@@ -205,6 +259,40 @@ impl Remote {
             .send(Input::Channel(send))
             .map_err(|_| closed())?;
         Ok(receive.await.map_err(|_| closed())??)
+    }
+
+    /// Anuncio SSH del servidor; no le envía nada.
+    pub async fn banner(&self) -> String {
+        let (send, receive) = oneshot::channel();
+        if self.input.send(Input::Banner(send)).is_err() {
+            return String::new();
+        }
+        receive.await.unwrap_or_default()
+    }
+
+    /// Para equipos que no admiten `exec`: escribe la orden en una shell y devuelve lo que
+    /// responda en unos segundos.
+    pub(crate) async fn ask_shell(&self, command: &str) -> Result<String, SshError> {
+        let mut channel = self.channel().await?;
+        channel
+            .request_pty(false, "vt100", 200, 1000, 0, 0, &[])
+            .await?;
+        channel.request_shell(false).await?;
+        channel.data(format!("{command}\r").as_bytes()).await?;
+        let mut out = Vec::new();
+        let read = async {
+            while let Some(message) = channel.wait().await {
+                if let ChannelMsg::Data { data } = message {
+                    out.extend_from_slice(&data);
+                    if out.len() > 64 * 1024 {
+                        break;
+                    }
+                }
+            }
+        };
+        // Una shell no avisa cuándo terminó de responder.
+        let _ = tokio::time::timeout(Duration::from_secs(6), read).await;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Canal hacia `host:puerto` alcanzable desde el servidor.
@@ -282,12 +370,16 @@ impl Remote {
 
 pub struct Session {
     handles: Vec<client::Handle<Verifier>>,
+    banner: Banner,
     channel: russh::Channel<client::Msg>,
 }
 
 /// Atiende la petición de un canal. Si nadie espera ya la respuesta, el canal se cierra al soltarlo.
-async fn serve(handle: &client::Handle<Verifier>, request: Input) {
+async fn serve(handle: &client::Handle<Verifier>, banner: &Banner, request: Input) {
     match request {
+        Input::Banner(reply) => {
+            let _ = reply.send(banner.lock().map(|b| b.clone()).unwrap_or_default());
+        }
         Input::Channel(reply) => {
             let _ = reply.send(handle.channel_open_session().await);
         }
@@ -306,12 +398,55 @@ pub async fn open(
     route: &[Target],
     known: impl Fn(&str) -> Option<String>,
 ) -> Result<Remote, SshError> {
-    let hops = Hops::connect(route, known).await?;
+    Ok(serve_hops(Hops::connect(route, known).await?))
+}
+
+/// Como [`open`], pidiendo además al servidor que escuche en su loopback:`port` y devuelva
+/// cada conexión a `destination`, vista desde este equipo. Devuelve el puerto que quedó.
+pub(crate) async fn reverse(
+    route: &[Target],
+    known: impl Fn(&str) -> Option<String>,
+    port: u16,
+    destination: (String, u16),
+) -> Result<(Remote, u16), SshError> {
+    let incoming = Incoming::default();
+    let hops = Hops::connect_receiving(route, known, incoming.clone()).await?;
+    let Some(last) = hops.0.last() else {
+        return Err(SshError::Ssh(russh::Error::Disconnect));
+    };
+    if let Ok(mut slot) = incoming.lock() {
+        *slot = Some(destination);
+    }
+    let asked = last.tcpip_forward("127.0.0.1", port.into());
+    let assigned = tokio::time::timeout(Duration::from_secs(20), asked)
+        .await
+        .map_err(|_| SshError::Command("el servidor no respondió".into()))?
+        .map_err(|e| {
+            SshError::Command(format!(
+                "el servidor no permite escuchar en el puerto {port}: {e}"
+            ))
+        })?;
+    // El servidor solo informa el puerto cuando se le pidió que lo eligiera.
+    let port = if port == 0 { assigned as u16 } else { port };
+    Ok((serve_hops(hops), port))
+}
+
+fn serve_hops(hops: Hops) -> Remote {
     let (sender, mut requests) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         if let Some(last) = hops.0.last() {
-            while let Some(request) = requests.recv().await {
-                serve(last, request).await;
+            let mut check = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                tokio::select! {
+                    request = requests.recv() => match request {
+                        Some(request) => serve(last, &hops.1, request).await,
+                        None => break,
+                    },
+                    // Al soltar `requests`, quien tenga un `Remote` ve que se cayó.
+                    _ = check.tick() => if last.is_closed() {
+                        break;
+                    },
+                }
             }
         }
         for handle in hops.0.iter().rev() {
@@ -319,7 +454,7 @@ pub async fn open(
             let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
         }
     });
-    Ok(Remote::new(sender))
+    Remote::new(sender)
 }
 
 async fn authenticate(
@@ -343,7 +478,12 @@ async fn authenticate(
         (None, Some(file)) => load_secret_key(expand_home(file), None)?,
         (None, None) => return Err(SshError::NoCredential(host_id(target))),
     };
-    let hash = handle.best_supported_rsa_hash().await?.flatten();
+    // Preguntarlo puede costar un segundo y solo importa con RSA.
+    let hash = if key.algorithm().is_rsa() {
+        handle.best_supported_rsa_hash().await?.flatten()
+    } else {
+        None
+    };
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
     let result = handle.authenticate_publickey(user, key).await?;
     result
@@ -360,20 +500,39 @@ fn expand_home(path: &str) -> std::path::PathBuf {
 }
 
 /// Cadena de conexiones SSH autenticadas; cada una viaja dentro de la anterior.
-pub(crate) struct Hops(Vec<client::Handle<Verifier>>);
+pub(crate) struct Hops(Vec<client::Handle<Verifier>>, Banner);
 
 impl Hops {
     pub(crate) async fn connect(
         route: &[Target],
         known: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, SshError> {
+        Self::connect_receiving(route, known, Incoming::default()).await
+    }
+
+    /// `incoming` solo se le entrega al último salto.
+    async fn connect_receiving(
+        route: &[Target],
+        known: impl Fn(&str) -> Option<String>,
+        incoming: Incoming,
+    ) -> Result<Self, SshError> {
         let mut config = client::Config::default();
-        config.keepalive_interval = Some(Duration::from_secs(30));
+        // Con 3 sin respuesta se da por caída: cerca de un minuto.
+        config.keepalive_interval = Some(Duration::from_secs(15));
+        // Sin esto, cada paso de la conexión y cada tecla pueden esperar al siguiente paquete.
+        config.nodelay = true;
         let config = Arc::new(config);
         let mut handles: Vec<client::Handle<Verifier>> = Vec::new();
-        for target in route {
+        let banner = Banner::default();
+        for (index, target) in route.iter().enumerate() {
             let rejected = Arc::new(Mutex::new(None));
             let verifier = Verifier {
+                banner: banner.clone(),
+                incoming: if index + 1 == route.len() {
+                    incoming.clone()
+                } else {
+                    Incoming::default()
+                },
                 host: host_id(target),
                 known: known(&host_id(target)),
                 rejected: rejected.clone(),
@@ -414,7 +573,7 @@ impl Hops {
                 .map_err(|_| SshError::Timeout(host_id(target)))??;
             handles.push(handle);
         }
-        Ok(Hops(handles))
+        Ok(Hops(handles, banner))
     }
 
     /// Canal TCP desde el último salto hasta `host:puerto`.
@@ -441,6 +600,18 @@ impl Session {
         cols: u32,
         rows: u32,
     ) -> Result<Self, SshError> {
+        Self::connect_in(route, known, cols, rows, None).await
+    }
+
+    /// Con `tmux`, la shell queda en la sesión de ese nombre y sobrevive a la desconexión.
+    /// Si el host no tiene `tmux`, es una shell normal. Solo letras, números y guiones.
+    pub async fn connect_in(
+        route: &[Target],
+        known: impl Fn(&str) -> Option<String>,
+        cols: u32,
+        rows: u32,
+        tmux: Option<&str>,
+    ) -> Result<Self, SshError> {
         let handles = Hops::connect(route, known).await?;
         let Some(last) = handles.0.last() else {
             return Err(SshError::Ssh(russh::Error::Disconnect));
@@ -449,9 +620,22 @@ impl Session {
         channel
             .request_pty(false, "xterm-256color", cols, rows, 0, 0, &[])
             .await?;
-        channel.request_shell(false).await?;
+        match tmux {
+            Some(name) => {
+                let script = format!(
+                    "command -v tmux >/dev/null 2>&1 && exec tmux new-session -A -s {}; \
+                     exec \"${{SHELL:-/bin/sh}}\" -l",
+                    quote(name)
+                );
+                channel
+                    .exec(false, format!("exec sh -c {}", quote(&script)))
+                    .await?;
+            }
+            None => channel.request_shell(false).await?,
+        }
         Ok(Session {
             handles: handles.0,
+            banner: handles.1,
             channel,
         })
     }
@@ -466,10 +650,11 @@ impl Session {
         // Aparte del teclado: abrir un canal no debe frenar lo que se escribe.
         let (open, mut requests) = mpsc::unbounded_channel::<Input>();
         let last = self.handles.last();
+        let banner = self.banner;
         let pump_channels = async {
             if let Some(handle) = last {
                 while let Some(request) = requests.recv().await {
-                    serve(handle, request).await;
+                    serve(handle, &banner, request).await;
                 }
             }
             std::future::pending::<()>().await
@@ -480,7 +665,7 @@ impl Session {
                     Input::Data(bytes) => writer.data_bytes(bytes).await?,
                     Input::Resize { cols, rows } => writer.window_change(cols, rows, 0, 0).await?,
                     // El receptor vive en este mismo futuro.
-                    request @ (Input::Channel(_) | Input::Forward { .. }) => {
+                    request @ (Input::Channel(_) | Input::Banner(_) | Input::Forward { .. }) => {
                         drop(open.send(request))
                     }
                 }

@@ -32,6 +32,7 @@ Un solo programa para entrar a tus servidores: terminal SSH, escritorio remoto, 
 | | |
 |---|---|
 | **Terminal** | SSH con verificación de huella, contraseña, clave privada y saltos (ProxyJump). Terminal local. Monitor, procesos, Docker, puertos, historial, snippets y notas al costado. |
+| **Túneles** | Túneles guardados (local, remoto y SOCKS5) que se encienden sin abrir una terminal y reconectan solos. |
 | **Escritorio remoto** | RDP y VNC dentro de la ventana, con teclado, ratón y **portapapeles de texto compartido**. |
 | **Archivos** | Dos paneles: SFTP, SCP, FTP/FTPS, WebDAV y este equipo, con `sudo` cuando hace falta. |
 | **Bases de datos** | PostgreSQL, MySQL/MariaDB, SQL Server y SQLite, en solo lectura mientras no actives la escritura. |
@@ -95,10 +96,10 @@ Linux necesita Vulkan. Todavía nada está firmado: Windows SmartScreen mostrar�
 | VNC | Contraseña VNC o sin autenticación; sin VeNCrypt (usa un salto SSH). Las tildes pueden llegar mal al portapapeles según el servidor |
 | SQL Server en solo lectura | El servidor no lo garantiza: Pudu solo admite `SELECT`/`WITH`. Usa un usuario de solo lectura |
 | Archivos | Sin sobrescribir, reanudar ni editar permisos; una copia a la vez. `sudo` probado solo en Alpine |
-| Monitor, Docker y procesos remotos | Sin probar contra un servidor real |
-| Divisiones, restaurar espacio de trabajo, sesiones persistentes | Pendiente |
-| Pantalla de carga, iconos de distribución, tema «sistema» | Pendiente |
-| Exportar y respaldar vaults, sincronizar | Pendiente |
+| Divisiones | Hasta 4 paneles, todos en fila o todos en columna |
+| Sesiones persistentes | Requieren `tmux` en el host (Linux); con él, el historial se recorre con sus atajos |
+| Iconos de distribución | Iniciales y color por sistema, sin logotipos; se detecta al conectar |
+| Sincronizar | Por carpeta compartida (OneDrive, Dropbox…), sin fusión: si dos equipos guardan a la vez, gana el servicio de la carpeta |
 | Linux | Compila y se empaqueta (x86_64); la ventana no se ha probado |
 | macOS | Sin compilar ni probar |
 

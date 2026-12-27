@@ -225,6 +225,7 @@ impl TerminalView {
         title: SharedString,
         route: Arc<Vec<Target>>,
         known: Vec<(String, String)>,
+        tmux: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (mut view, proxy) = Self::new(title, cx);
@@ -242,7 +243,8 @@ impl TerminalView {
                             .find(|(h, _)| h == host)
                             .map(|(_, k)| k.clone())
                     };
-                    let update = match Session::connect(&route, find, cols, rows).await {
+                    let connecting = Session::connect_in(&route, find, cols, rows, tmux.as_deref());
+                    let update = match connecting.await {
                         Ok(session) => {
                             let _ = proxy.0.send(Update::Term(Event::Wakeup));
                             let mut parser = Processor::<StdSyncHandler>::new();

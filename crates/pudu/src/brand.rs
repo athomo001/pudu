@@ -36,20 +36,79 @@ fn palette(pixel: u8) -> Option<u32> {
     })
 }
 
+/// Pelaje (lomo y orejas, hocico); el primero es el de siempre.
+const COATS: [(u32, u32, u32); 4] = [
+    (0xb0672f, 0x8a4a22, 0xe8b684),
+    (0x8c8c94, 0x62626b, 0xd6d6dc),
+    (0x6b4330, 0x4e2f20, 0xc69a78),
+    (0xd9a05b, 0xb07a3a, 0xf3d7ac),
+];
+
+/// Accesorios: `(fila, columna, ancho, color)` encima del dibujo.
+const EXTRAS: [&[(usize, usize, usize, u32)]; 5] = [
+    &[],
+    // Gorro
+    &[
+        (3, 6, 4, 0xd9463d),
+        (4, 5, 6, 0xd9463d),
+        (5, 4, 8, 0xf4f1ea),
+    ],
+    // Bufanda
+    &[
+        (13, 4, 8, 0x2a9d8f),
+        (14, 5, 6, 0x2a9d8f),
+        (15, 9, 2, 0x2a9d8f),
+    ],
+    // Lentes
+    &[
+        (7, 4, 3, 0x1c1c22),
+        (7, 9, 3, 0x1c1c22),
+        (8, 7, 2, 0x1c1c22),
+    ],
+    // Flor
+    &[
+        (4, 10, 3, 0xf28ab2),
+        (5, 11, 1, 0xf7d154),
+        (3, 11, 1, 0xf28ab2),
+    ],
+];
+
+pub const VARIANTS: usize = COATS.len() * EXTRAS.len();
+
 /// El pudú; `pixel` entero para que los bordes queden nítidos.
 pub fn pudu(pixel: f32) -> impl IntoElement {
+    pudu_variant(pixel, 0)
+}
+
+pub fn pudu_variant(pixel: f32, variant: usize) -> impl IntoElement {
+    let variant = variant % VARIANTS;
+    let (coat, ears, muzzle) = COATS[variant % COATS.len()];
+    let extras = EXTRAS[variant / COATS.len()];
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
+            let mut paint = |x: usize, y: usize, width: usize, color: u32| {
+                let origin = bounds.origin + point(px(x as f32 * pixel), px(y as f32 * pixel));
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(px(width as f32 * pixel), px(pixel))),
+                    rgb(color),
+                ));
+            };
             for (y, row) in ART.iter().enumerate() {
                 for (x, byte) in row.bytes().enumerate() {
-                    let Some(color) = palette(byte) else { continue };
-                    let origin = bounds.origin + point(px(x as f32 * pixel), px(y as f32 * pixel));
-                    window.paint_quad(fill(
-                        Bounds::new(origin, size(px(pixel), px(pixel))),
-                        rgb(color),
-                    ));
+                    let color = match byte {
+                        b'b' => Some(coat),
+                        b'e' => Some(ears),
+                        b'l' => Some(muzzle),
+                        other => palette(other),
+                    };
+                    if let Some(color) = color {
+                        paint(x, y, 1, color);
+                    }
                 }
+            }
+            for &(y, x, width, color) in extras {
+                paint(x, y, width, color);
             }
         },
     )
@@ -71,12 +130,20 @@ const LIGHT_ACCENTS: [u32; ACCENTS.len()] = [0xa4551f, 0x0f766e, 0x1d4ed8, 0x6d2
 #[derive(Clone, Copy)]
 pub struct Appearance {
     pub dark: bool,
+    /// Seguir el claro u oscuro del sistema operativo.
+    pub system: bool,
     pub accent: usize,
 }
 
 impl Global for Appearance {}
 
-pub fn apply_theme(appearance: Appearance, window: &mut Window, cx: &mut App) {
+pub fn apply_theme(mut appearance: Appearance, window: &mut Window, cx: &mut App) {
+    if appearance.system {
+        appearance.dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+    }
     cx.set_global(appearance);
     let mode = if appearance.dark {
         ThemeMode::Dark
@@ -124,6 +191,7 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Activity,
+        Settings,
         ArrowLeftRight,
         ArrowUp,
         ArrowLeft,
@@ -165,11 +233,82 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+macro_rules! logo {
+    ($name:literal) => {
+        (
+            concat!("distros/", $name, ".svg"),
+            include_bytes!(concat!("../../../assets/distros/", $name, ".svg")),
+        )
+    };
+}
+
+/// Logotipos de Simple Icons (archivos CC0; las marcas son de sus dueños).
+const LOGOS: [(&str, &[u8]); 55] = [
+    logo!("almalinux"),
+    logo!("alpinelinux"),
+    logo!("apple"),
+    logo!("archlinux"),
+    logo!("artixlinux"),
+    logo!("centos"),
+    logo!("cisco"),
+    logo!("debian"),
+    logo!("deepin"),
+    logo!("elasticsearch"),
+    logo!("elementary"),
+    logo!("endeavouros"),
+    logo!("fedora"),
+    logo!("fortinet"),
+    logo!("freebsd"),
+    logo!("gentoo"),
+    logo!("gitlab"),
+    logo!("grafana"),
+    logo!("graylog"),
+    logo!("hp"),
+    logo!("huawei"),
+    logo!("junipernetworks"),
+    logo!("k3s"),
+    logo!("kalilinux"),
+    logo!("kubernetes"),
+    logo!("linux"),
+    logo!("linuxmint"),
+    logo!("manjaro"),
+    logo!("mikrotik"),
+    logo!("mxlinux"),
+    logo!("nixos"),
+    logo!("openbsd"),
+    logo!("openmediavault"),
+    logo!("opensuse"),
+    logo!("openwrt"),
+    logo!("opnsense"),
+    logo!("paloaltonetworks"),
+    logo!("parrotsecurity"),
+    logo!("pfsense"),
+    logo!("popos"),
+    logo!("proxmox"),
+    logo!("qnap"),
+    logo!("rancher"),
+    logo!("raspberrypi"),
+    logo!("redhat"),
+    logo!("rockylinux"),
+    logo!("slackware"),
+    logo!("splunk"),
+    logo!("synology"),
+    logo!("truenas"),
+    logo!("ubuntu"),
+    logo!("unraid"),
+    logo!("vmware"),
+    logo!("voidlinux"),
+    logo!("zorin"),
+];
+
 /// Iconos de los componentes más los propios de Pudu; no se embebe el catálogo entero.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = LOGOS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some((*bytes).into()));
+        }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),
@@ -188,7 +327,14 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     // No `super::*`: traería el `#[test]` de GPUI.
-    use super::{ART, palette};
+    use super::{ART, EXTRAS, palette};
+
+    #[test]
+    fn extras_stay_inside_the_drawing() {
+        for &(y, x, width, _) in EXTRAS.iter().copied().flatten() {
+            assert!(y < 16 && x + width <= 16);
+        }
+    }
 
     #[test]
     fn art_is_square_and_fully_colored() {

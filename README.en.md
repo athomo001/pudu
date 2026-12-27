@@ -32,6 +32,7 @@ One program to reach your servers: SSH terminal, remote desktop, files and datab
 | | |
 |---|---|
 | **Terminal** | SSH with host key verification, password, private key and jump hosts (ProxyJump). Local terminal. Monitor, processes, Docker, port forwarding, history, snippets and notes in a side panel. |
+| **Tunnels** | Saved local, remote and SOCKS5 tunnels, switched on without opening a terminal, with automatic reconnection. |
 | **Remote desktop** | RDP and VNC inside the window, with keyboard, mouse and **shared text clipboard**. |
 | **Files** | Two panes: SFTP, SCP, FTP/FTPS, WebDAV and this computer, with `sudo` when you need it. |
 | **Databases** | PostgreSQL, MySQL/MariaDB, SQL Server and SQLite, read-only until you turn writing on. |
@@ -96,9 +97,10 @@ JSON, CSV and `~/.ssh/config` imports show a preview before saving.
 | SQL Server read-only | Not enforced by the server: Pudu only allows `SELECT`/`WITH`. Use a read-only user |
 | Files | No overwrite, resume or permission editing; one copy at a time. `sudo` tested on Alpine only |
 | Remote monitor, Docker and processes | Not tested against a real server |
-| Split views, workspace restore, persistent sessions | Pending |
-| Splash screen, distro icons, "system" theme | Pending |
-| Vault export and backup, sync | Pending |
+| Split views | Up to 4 panes, all side by side or all stacked |
+| Persistent sessions | Need `tmux` on the (Linux) host; scrollback then goes through its shortcuts |
+| Distro icons | Initials and colour per system, no logos; detected on connect |
+| Sync | Through a shared folder (OneDrive, Dropbox…), no merging: if two machines save at once, the folder service decides |
 | Linux | Builds and packages (x86_64); the window has not been tried |
 | macOS | Not built or tested |
 

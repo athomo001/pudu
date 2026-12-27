@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::model::{Data, Profile, Protocol, Secret};
+use crate::model::{Data, Id, Profile, Protocol, Secret, Tunnel, TunnelKind, parse_destination};
 
 pub struct Entry {
     pub profile: Profile,
     /// Alias del `ProxyJump`, se resuelve al aplicar.
     pub jump: Option<String>,
     pub secret: Option<Secret>,
+    /// `*Forward` del bloque; `host` se completa al aplicar.
+    pub tunnels: Vec<Tunnel>,
 }
 
 #[derive(Default)]
@@ -52,6 +54,7 @@ pub fn parse_ssh_config(text: &str) -> Preview {
                         profile,
                         jump: None,
                         secret: None,
+                        tunnels: Vec::new(),
                     });
                 }
             }
@@ -79,6 +82,22 @@ pub fn parse_ssh_config(text: &str) -> Preview {
                     }
                     "proxyjump" if value != "none" => entry.jump = Some(value.into()),
                     "proxyjump" => {}
+                    "localforward" | "remoteforward" | "dynamicforward" => {
+                        let kind = match other {
+                            "localforward" => TunnelKind::Local,
+                            "remoteforward" => TunnelKind::Remote,
+                            _ => TunnelKind::Dynamic,
+                        };
+                        match forward(&entry.profile.name, kind, value) {
+                            Some((tunnel, exposed)) => {
+                                if exposed {
+                                    warn(&format!("{key}: en Pudu escucha solo en loopback"));
+                                }
+                                entry.tunnels.push(tunnel);
+                            }
+                            None => warn(&format!("{key} no soportado: {value}")),
+                        }
+                    }
                     _ => warn(&format!("directiva no soportada: {key}")),
                 }
             }
@@ -86,6 +105,37 @@ pub fn parse_ssh_config(text: &str) -> Preview {
     }
     preview.entries.extend(current);
     preview
+}
+
+/// `[dirección:]puerto [destino:puerto]`. El booleano avisa que pedía escuchar fuera de loopback.
+fn forward(host: &str, kind: TunnelKind, value: &str) -> Option<(Tunnel, bool)> {
+    let mut parts = value.split_whitespace();
+    let listen = parts.next()?;
+    let destination = parts.next().unwrap_or_default();
+    let (bind, port) = listen.rsplit_once(':').unwrap_or(("", listen));
+    let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
+    let dynamic = kind == TunnelKind::Dynamic;
+    // Sockets Unix y `RemoteForward` como proxy no tienen equivalente.
+    if parts.next().is_some()
+        || (dynamic != destination.is_empty())
+        || (!dynamic && parse_destination(destination).is_none())
+    {
+        return None;
+    }
+    let letter = match kind {
+        TunnelKind::Local => 'L',
+        TunnelKind::Remote => 'R',
+        TunnelKind::Dynamic => 'D',
+    };
+    let tunnel = Tunnel {
+        name: format!("{host} {letter} {port}"),
+        kind,
+        port,
+        destination: destination.into(),
+        ..Tunnel::default()
+    };
+    let exposed = !matches!(bind, "" | "localhost" | "127.0.0.1" | "[::1]");
+    Some((tunnel, exposed))
 }
 
 /// JSON (lista de objetos, o un objeto con `connections`/`hosts`) o CSV con encabezados.
@@ -300,6 +350,7 @@ fn entry(record: &Value, root: &Value, all: &[Value]) -> Result<Entry, String> {
         },
         jump,
         secret,
+        tunnels: Vec::new(),
     })
 }
 
@@ -366,11 +417,14 @@ fn csv_records(text: &str) -> Result<Vec<Value>, String> {
 pub fn apply(data: &mut Data, preview: &mut Preview) -> usize {
     let mut added = Vec::new();
     for entry in &preview.entries {
-        if data
+        let existing = data
             .profiles
             .iter()
-            .any(|p| p.name == entry.profile.name && p.host == entry.profile.host)
-        {
+            .find(|p| p.name == entry.profile.name && p.host == entry.profile.host)
+            .map(|p| p.id);
+        if let Some(id) = existing {
+            // Quien ya importó sus hosts puede traer ahora los túneles.
+            add_tunnels(data, id, &entry.tunnels);
             preview.warnings.push(format!(
                 "«{}» ya existe, no se modifica",
                 entry.profile.name
@@ -388,6 +442,7 @@ pub fn apply(data: &mut Data, preview: &mut Preview) -> usize {
             secret_ref,
             ..entry.profile.clone()
         });
+        add_tunnels(data, id, &entry.tunnels);
         added.push((id, entry.jump.as_deref()));
     }
     for (id, jump) in &added {
@@ -409,9 +464,49 @@ pub fn apply(data: &mut Data, preview: &mut Preview) -> usize {
     added.len()
 }
 
+fn add_tunnels(data: &mut Data, host: Id, tunnels: &[Tunnel]) {
+    for tunnel in tunnels {
+        let same = |t: &Tunnel| {
+            t.host == host
+                && t.kind == tunnel.kind
+                && t.port == tunnel.port
+                && t.destination == tunnel.destination
+        };
+        if !data.tunnels.iter().any(same) {
+            let id = data.new_id();
+            data.tunnels.push(Tunnel {
+                id,
+                host,
+                ..tunnel.clone()
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_forwards_once() {
+        let text = "Host db\n  LocalForward 5433 localhost:5432\n  DynamicForward 0.0.0.0:1080\n\
+                    \x20 RemoteForward 9000 [::1]:3000\n  RemoteForward 9001\n";
+        let mut preview = parse_ssh_config(text);
+        assert_eq!(preview.warnings.len(), 2, "{:?}", preview.warnings);
+        let mut data = Data::default();
+        apply(&mut data, &mut preview);
+        apply(&mut data, &mut preview);
+        let found: Vec<_> = data.tunnels.iter().map(|t| (t.kind, t.port)).collect();
+        assert_eq!(
+            found,
+            [
+                (TunnelKind::Local, 5433),
+                (TunnelKind::Dynamic, 1080),
+                (TunnelKind::Remote, 9000)
+            ]
+        );
+        assert!(data.tunnels.iter().all(|t| t.host == data.profiles[0].id));
+    }
 
     #[test]
     fn imports_with_jump_and_reports_omissions() {

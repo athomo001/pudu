@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use pudu_core::model::{Secret, Snippet};
+use pudu_core::model::{Secret, Snippet, parse_destination};
 use pudu_core::net;
 
 use super::{Panel, Pudu, Tab};
@@ -264,20 +264,23 @@ impl Pudu {
                                 cx.notify();
                             })),
                     )
-            });
-        body.child(div().text_xs().text_color(muted).child(
-            "Abre un puerto en este equipo (solo para ti) que llega al destino a través del \
+            })
+            .collect::<Vec<_>>();
+        let auto = self.auto_ports(tab, cx);
+        body.child(auto)
+            .child(div().text_xs().text_color(muted).child(
+                "Abre un puerto en este equipo (solo para ti) que llega al destino a través del \
              host. Se cierra con la pestaña.",
-        ))
-        .children(open)
-        .child(Input::new(&self.inputs.local_port))
-        .child(Input::new(&self.inputs.destination))
-        .child(
-            Button::new("forward")
-                .primary()
-                .label("Abrir puerto")
-                .on_click(cx.listener(|this, _, _, cx| this.add_forward(cx))),
-        )
+            ))
+            .children(open)
+            .child(Input::new(&self.inputs.local_port))
+            .child(Input::new(&self.inputs.destination))
+            .child(
+                Button::new("forward")
+                    .primary()
+                    .label("Abrir puerto")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_forward(cx))),
+            )
     }
 
     fn add_forward(&mut self, cx: &mut Context<Self>) {
@@ -290,14 +293,9 @@ impl Pudu {
             },
         };
         let to = Self::value(&self.inputs.destination, cx).trim().to_string();
-        let Some((host, port)) = to
-            .rsplit_once(':')
-            .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
-            .filter(|(host, port)| !host.is_empty() && *port > 0)
-        else {
+        let Some((host, port)) = parse_destination(&to) else {
             return self.fail("El destino debe ser host:puerto", cx);
         };
-        let host = host.trim_matches(['[', ']']).to_string();
         let Some(tab) = self.active_tab() else { return };
         let id = tab.id();
         let Some(remote) = tab.terminal.as_ref().and_then(|t| t.read(cx).remote()) else {
@@ -359,23 +357,29 @@ impl Pudu {
 
     pub(super) fn themes(&self, cx: &mut Context<Self>) -> Div {
         let current = *cx.global::<Appearance>();
-        let mode = |label: &'static str, dark: bool, cx: &mut Context<Self>| {
+        let mode = |label: &'static str, dark: bool, system: bool, cx: &mut Context<Self>| {
             Button::new(label)
                 .small()
                 .label(label)
                 .map(|b| {
-                    if current.dark == dark {
+                    if current.system == system && (system || current.dark == dark) {
                         b.primary()
                     } else {
                         b.outline()
                     }
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_appearance(Appearance { dark, ..current }, window, cx)
+                    let chosen = Appearance {
+                        dark,
+                        system,
+                        ..current
+                    };
+                    this.set_appearance(chosen, window, cx)
                 }))
         };
-        let dark = mode("Oscuro", true, cx);
-        let light = mode("Claro", false, cx);
+        let dark = mode("Oscuro", true, false, cx);
+        let light = mode("Claro", false, false, cx);
+        let system = mode("Sistema", current.dark, true, cx);
         let swatches = ACCENTS.iter().enumerate().map(|(index, (name, color, _))| {
             div()
                 .id(("accent", index))
@@ -409,7 +413,7 @@ impl Pudu {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(div().flex().gap_2().child(dark).child(light))
+            .child(div().flex().gap_2().child(dark).child(light).child(system))
             .child(
                 div()
                     .pt_2()
@@ -447,6 +451,8 @@ impl Pudu {
             .bg(cx.theme().sidebar)
             .border_b_1()
             .border_color(cx.theme().border)
+            .children(self.split_buttons(cx))
+            .child(div().flex_1())
             .children(buttons)
     }
 
@@ -556,7 +562,7 @@ impl Pudu {
                     .child(div().text_color(color).child(format!("● {state}")))
                     .children(endpoint)
                     .child(div().flex_1())
-                    .child(format!("{} min", tab.opened.elapsed().as_secs() / 60));
+                    .children(self.session_status(tab, connected, cx));
             }
             None => {
                 let name = self

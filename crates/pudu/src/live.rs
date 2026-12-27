@@ -18,6 +18,9 @@ use pudu_core::monitor::{self, Disk, Sample};
 use pudu_core::ssh::{Remote, SshError};
 use zeroize::Zeroizing;
 
+mod docker;
+mod processes;
+
 use crate::terminal::{RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
 
 #[derive(Clone)]
@@ -96,6 +99,10 @@ pub struct Live {
     elevated: bool,
     unknown: Option<Unknown>,
     focus: FocusHandle,
+    stacks: docker::Stacks,
+    processes: processes::Processes,
+    /// Sistema del host; `None` hasta averiguarlo.
+    windows: Option<bool>,
     _poll: Option<Task<()>>,
 }
 
@@ -208,17 +215,22 @@ impl Live {
             sudo_input,
             saved_password,
             // Si ya se elevó antes en este host, no se vuelve a preguntar.
-            elevated: kind == Kind::Docker && recall_sudo(&host, cx).is_some(),
+            elevated: matches!(kind, Kind::Docker | Kind::Processes)
+                && recall_sudo(&host, cx).is_some(),
             host,
             unknown: None,
             focus: cx.focus_handle(),
+            stacks: Default::default(),
+            processes: Default::default(),
+            windows: None,
             _poll: None,
         };
         match kind {
             Kind::Monitor => live.monitor(cx),
             Kind::Files => live.list(".".into(), cx),
             Kind::History => live.history(cx),
-            Kind::Processes | Kind::Docker => live.table(cx),
+            Kind::Processes => live.watch_processes(cx),
+            Kind::Docker => live.table(cx),
         }
         live
     }
@@ -228,6 +240,7 @@ impl Live {
         self._poll = Some(cx.spawn(async move |this, cx| {
             let mut local: Option<Local> = None;
             let mut previous: Option<Sample> = None;
+            let mut windows = None;
             loop {
                 let result = match &source {
                     Source::Store(_) => return,
@@ -250,16 +263,21 @@ impl Live {
                     }
                     Source::Remote(remote) => {
                         let remote = remote.clone();
-                        on_runtime(async move {
-                            let text = remote
-                                .exec(monitor::COMMAND)
+                        on_session(move || async move {
+                            let windows = match windows {
+                                Some(known) => known,
+                                None => monitor::is_windows(&remote).await,
+                            };
+                            monitor::sample(&remote, windows)
                                 .await
-                                .map_err(|e| e.to_string())?;
-                            monitor::parse(&text).ok_or_else(|| {
-                                "No disponible: el monitor solo admite hosts Linux".to_string()
-                            })
+                                .map(|now| (windows, now))
                         })
                         .await
+                        .map_err(|e| e.to_string())
+                        .map(|(found, now)| {
+                            windows = Some(found);
+                            now
+                        })
                         .map(|now| {
                             let cpu = previous.as_ref().map(|before| {
                                 let total = now.cpu_total.saturating_sub(before.cpu_total).max(1);
@@ -312,10 +330,10 @@ impl Live {
         }));
     }
 
-    /// Procesos o contenedores: una tabla que se pide al abrir y con «Actualizar».
+    /// Contenedores: se piden al abrir y con «Actualizar».
     fn table(&mut self, cx: &mut Context<Self>) {
-        const DOCKER: [&str; 3] = ["ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"];
-        let (kind, source) = (self.kind, self.source.clone());
+        let source = self.source.clone();
+        let windows = self.windows;
         self.busy = true;
         self.message = None;
         let password = self.elevated.then(|| {
@@ -325,28 +343,12 @@ impl Live {
         });
         let used = password.clone();
         cx.spawn(async move |this, cx| {
-            let result: Result<Vec<Vec<String>>, String> = match source {
+            let result: Result<(bool, Vec<Vec<String>>), String> = match source {
                 Source::Store(_) => return,
                 Source::Local => {
                     cx.background_spawn(async move {
-                        if kind == Kind::Processes {
-                            let system = sysinfo::System::new_all().map_err(|e| e.to_string())?;
-                            let mut all: Vec<_> = system.processes().values().collect();
-                            all.sort_by_key(|p| std::cmp::Reverse(p.memory()));
-                            return Ok(all
-                                .iter()
-                                .take(40)
-                                .map(|p| {
-                                    vec![
-                                        p.name().to_string_lossy().into_owned(),
-                                        p.pid().to_string(),
-                                        bytes(p.memory()),
-                                    ]
-                                })
-                                .collect());
-                        }
                         let mut command = std::process::Command::new("docker");
-                        command.args(DOCKER);
+                        command.args(docker::LIST);
                         #[cfg(windows)]
                         std::os::windows::process::CommandExt::creation_flags(
                             &mut command,
@@ -358,49 +360,37 @@ impl Live {
                         if !output.status.success() {
                             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
                         }
-                        Ok(rows(&String::from_utf8_lossy(&output.stdout)))
+                        Ok((false, rows(&String::from_utf8_lossy(&output.stdout))))
                     })
                     .await
                 }
-                Source::Remote(remote) => {
-                    on_runtime(async move {
-                        let command = if kind == Kind::Processes {
-                            "ps -eo comm=,pid=,rss= --sort=-rss | head -n 40".to_string()
-                        } else {
-                            format!("docker {} {} '{}'", DOCKER[0], DOCKER[1], DOCKER[2])
-                        };
-                        let text = match password {
-                            // `-p ''` evita que el aviso de sudo se mezcle con los errores.
-                            Some(password) => {
-                                let command = format!("sudo -S -p '' {command}");
-                                remote
-                                    .exec_input(&command, format!("{password}\n").as_bytes())
-                                    .await
-                            }
-                            None => remote.exec(&command).await,
+                Source::Remote(remote) => on_session(move || async move {
+                    let windows = match windows {
+                        Some(known) => known,
+                        None => monitor::is_windows(&remote).await,
+                    };
+                    let command = docker::list_command(windows);
+                    let text = match password {
+                        // `-p ''` evita que el aviso de sudo se mezcle con los errores.
+                        Some(password) if !windows => {
+                            let command = format!("sudo -S -p '' {command}");
+                            remote
+                                .exec_input(&command, format!("{password}\n").as_bytes())
+                                .await?
                         }
-                        .map_err(|e| e.to_string())?;
-                        Ok(if kind == Kind::Processes {
-                            text.lines()
-                                .filter_map(|line| {
-                                    let mut fields: Vec<&str> = line.split_whitespace().collect();
-                                    let rss: u64 = fields.pop()?.parse().ok()?;
-                                    let pid = fields.pop()?.to_string();
-                                    Some(vec![fields.join(" "), pid, bytes(rss * 1024)])
-                                })
-                                .collect()
-                        } else {
-                            rows(&text)
-                        })
-                    })
-                    .await
-                }
+                        _ => remote.exec(&command).await?,
+                    };
+                    Ok((windows, rows(&text)))
+                })
+                .await
+                .map_err(|e| e.to_string()),
             };
             // Falla solo si el panel ya se cerró.
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(rows) => {
+                    Ok((windows, rows)) => {
+                        this.windows = Some(windows);
                         this.rows = rows;
                         if used.is_some() {
                             remember_sudo(&this.host, used, cx);
@@ -427,7 +417,12 @@ impl Live {
         let typed = (!typed.is_empty()).then_some(typed);
         remember_sudo(&self.host, typed, cx);
         self.elevated = true;
-        self.table(cx);
+        if self.kind == Kind::Docker {
+            self.table(cx);
+        } else {
+            self.message = None;
+            cx.notify();
+        }
     }
 
     fn store(&self) -> Option<Store> {
@@ -470,13 +465,20 @@ impl Live {
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let text = match source {
-                Source::Remote(remote) => {
-                    const COMMAND: &str =
-                        "cat ~/.bash_history ~/.zsh_history 2>/dev/null | tail -n 400";
-                    on_session(move || async move { remote.exec(COMMAND).await })
-                        .await
-                        .map_err(|e| e.to_string())
-                }
+                Source::Remote(remote) => on_session(move || async move {
+                    let command = if monitor::is_windows(&remote).await {
+                        monitor::powershell(
+                            "Get-Content (Join-Path $env:APPDATA \
+                             'Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt') \
+                             -Tail 400",
+                        )
+                    } else {
+                        "cat ~/.bash_history ~/.zsh_history 2>/dev/null | tail -n 400".into()
+                    };
+                    remote.exec(&command).await
+                })
+                .await
+                .map_err(|e| e.to_string()),
                 Source::Local => cx.background_spawn(async move { local_history() }).await,
                 Source::Store(_) => return,
             };
@@ -826,25 +828,17 @@ impl Render for Live {
                 )
             }
             Kind::Processes | Kind::Docker => {
-                let empty = self.rows.is_empty() && !self.busy && self.message.is_none();
-                let rows = self.rows.iter().map(|row| {
-                    div().flex().gap_2().px_3().py_1().text_xs().children(
-                        row.iter().enumerate().map(|(i, cell)| {
-                            div()
-                                .truncate()
-                                .when(i == 0, |d| d.flex_1())
-                                .when(i > 0, |d| d.text_color(muted).max_w(px(110.)))
-                                .child(cell.clone())
-                        }),
-                    )
-                });
-                // Sin permiso sobre el socket de Docker: se ofrece repetir como administrador.
+                let processes = self.kind == Kind::Processes;
+                let empty =
+                    !processes && self.rows.is_empty() && !self.busy && self.message.is_none();
+                // Sin permiso: se ofrece repetir como administrador.
                 let denied = matches!(self.source, Source::Remote(_))
-                    && self.kind == Kind::Docker
-                    && self
-                        .message
-                        .as_ref()
-                        .is_some_and(|m| m.contains("permission denied") || self.elevated);
+                    && self.windows != Some(true)
+                    && self.message.as_ref().is_some_and(|m| {
+                        m.contains("permission denied")
+                            || m.contains("not permitted")
+                            || (!processes && self.elevated)
+                    });
                 body.when(denied, |d| {
                     d.child(
                         div()
@@ -854,7 +848,7 @@ impl Render for Live {
                             .px_3()
                             .pb_2()
                             .child(div().text_xs().text_color(muted).child(
-                                "Tu usuario no puede usar Docker. Puedes verlo con sudo; la \
+                                "Tu usuario no tiene permiso. Puedes repetirlo con sudo; la \
                                  contraseña viaja cifrada por la sesión y no queda en la orden.",
                             ))
                             .child(Input::new(&self.sudo_input).mask_toggle())
@@ -862,7 +856,7 @@ impl Render for Live {
                                 Button::new("sudo")
                                     .small()
                                     .primary()
-                                    .label("Ver con sudo")
+                                    .label("Usar sudo")
                                     .disabled(self.busy)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -872,20 +866,22 @@ impl Render for Live {
                             ),
                     )
                 })
-                .child(
-                    div().p_2().child(
-                        Button::new("refresh")
-                            .small()
-                            .outline()
-                            .label(if self.busy {
-                                "Cargando…"
-                            } else {
-                                "Actualizar"
-                            })
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.table(cx))),
-                    ),
-                )
+                .when(!processes, |d| {
+                    d.child(
+                        div().p_2().child(
+                            Button::new("refresh")
+                                .small()
+                                .outline()
+                                .label(if self.busy {
+                                    "Cargando…"
+                                } else {
+                                    "Actualizar"
+                                })
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.table(cx))),
+                        ),
+                    )
+                })
                 .when(empty, |d| {
                     d.child(
                         div()
@@ -895,7 +891,13 @@ impl Render for Live {
                             .child("Sin resultados."),
                     )
                 })
-                .children(rows)
+                .map(|d| {
+                    if processes {
+                        d.children(self.process_rows(cx))
+                    } else {
+                        d.children(self.stacks(cx))
+                    }
+                })
             }
             Kind::History => {
                 let commands = self.rows.iter().enumerate().map(|(index, row)| {
