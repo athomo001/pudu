@@ -1,6 +1,25 @@
-# Pudu
+<p align="center">
+  <img src="assets/pudu.png" width="140" alt="Pudu mascot: a pixel art pudu deer">
+</p>
 
-[Español](README.md) · **English**
+<h1 align="center">Pudu</h1>
+
+<p align="center"><a href="README.md">Español</a> · <b>English</b></p>
+
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img alt="Rust" src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white"></a>
+  <a href="https://www.gpui.rs/"><img alt="GPUI" src="https://img.shields.io/badge/GPUI-e28743?style=for-the-badge"></a>
+  <a href="https://tokio.rs/"><img alt="Tokio" src="https://img.shields.io/badge/Tokio-463103?style=for-the-badge"></a>
+  <a href="https://github.com/Eugeny/russh"><img alt="russh" src="https://img.shields.io/badge/SSH-russh-2f6f5e?style=for-the-badge"></a>
+  <a href="https://github.com/Devolutions/IronRDP"><img alt="IronRDP" src="https://img.shields.io/badge/RDP-IronRDP-35618f?style=for-the-badge"></a>
+  <a href="https://github.com/HsuJv/vnc-rs"><img alt="vnc-rs" src="https://img.shields.io/badge/VNC-vnc--rs-7a4b8c?style=for-the-badge"></a>
+  <a href="https://sqlite.org/"><img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/athomo001"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-db2777?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
 
 One program to reach your servers: SSH terminal, remote desktop, files and databases. Written in Rust with [GPUI](https://www.gpui.rs/). Local, no account, no telemetry: hosts and secrets are stored encrypted on your machine.
 
@@ -119,7 +138,11 @@ Every code push to `main` publishes a version on its own, adding 1 to the last n
 
 ## Support the project
 
-[GitHub Sponsors](https://github.com/sponsors/athomo001).
+Pudu is fully functional without paying. If it helps you, you can support its development:
+
+<p>
+  <a href="https://github.com/sponsors/athomo001"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-db2777?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
 
 ## License
 

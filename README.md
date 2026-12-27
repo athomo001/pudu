@@ -1,6 +1,25 @@
-# Pudu
+<p align="center">
+  <img src="assets/pudu.png" width="140" alt="Mascota de Pudu: un pudú en pixel art">
+</p>
 
-**Español** · [English](README.en.md)
+<h1 align="center">Pudu</h1>
+
+<p align="center"><b>Español</b> · <a href="README.en.md">English</a></p>
+
+<p align="center">
+  <a href="https://www.rust-lang.org/"><img alt="Rust" src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white"></a>
+  <a href="https://www.gpui.rs/"><img alt="GPUI" src="https://img.shields.io/badge/GPUI-e28743?style=for-the-badge"></a>
+  <a href="https://tokio.rs/"><img alt="Tokio" src="https://img.shields.io/badge/Tokio-463103?style=for-the-badge"></a>
+  <a href="https://github.com/Eugeny/russh"><img alt="russh" src="https://img.shields.io/badge/SSH-russh-2f6f5e?style=for-the-badge"></a>
+  <a href="https://github.com/Devolutions/IronRDP"><img alt="IronRDP" src="https://img.shields.io/badge/RDP-IronRDP-35618f?style=for-the-badge"></a>
+  <a href="https://github.com/HsuJv/vnc-rs"><img alt="vnc-rs" src="https://img.shields.io/badge/VNC-vnc--rs-7a4b8c?style=for-the-badge"></a>
+  <a href="https://sqlite.org/"><img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/athomo001"><img alt="Patrocinar" src="https://img.shields.io/badge/Patrocinar-db2777?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
 
 Un solo programa para entrar a tus servidores: terminal SSH, escritorio remoto, archivos y bases de datos. Escrito en Rust con [GPUI](https://www.gpui.rs/). Local, sin cuenta y sin telemetría: los hosts y secretos se guardan cifrados en tu equipo.
 
@@ -119,7 +138,11 @@ Cada subida de código a `main` publica una versión sola, sumando 1 al último 
 
 ## Apoyar el proyecto
 
-[GitHub Sponsors](https://github.com/sponsors/athomo001).
+Pudu funciona completo sin pagar. Si te sirve, puedes apoyar su desarrollo:
+
+<p>
+  <a href="https://github.com/sponsors/athomo001"><img alt="Patrocinar" src="https://img.shields.io/badge/Patrocinar-db2777?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
 
 ## Licencia
 
