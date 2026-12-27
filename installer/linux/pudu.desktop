@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pudu
+Comment=SSH, RDP, VNC, archivos y bases de datos
+Comment[en]=SSH, RDP, VNC, files and databases
+Exec=pudu
+Icon=pudu
+Terminal=false
+Categories=Network;RemoteAccess;

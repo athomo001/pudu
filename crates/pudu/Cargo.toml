@@ -1,0 +1,49 @@
+[package]
+name = "pudu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Cliente de escritorio para SSH, RDP, VNC, archivos y bases de datos"
+authors = ["athomo001"]
+repository = "https://github.com/athomo001/pudu"
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+anyhow = "1.0.105"
+directories = "6.0.0"
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+image = { version = "0.25", default-features = false }
+pudu-core = { path = "../pudu-core" }
+russh-sftp = "4.0.0"
+sysinfo = "0.40.5"
+zeroize = "1.9.2"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync", "fs", "io-util", "macros"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# GPUI carga Vulkan y xkbcommon-x11 en ejecución: no aparecen en el enlazado y se declaran a mano.
+[package.metadata.deb]
+name = "pudu"
+maintainer = "athomo001 <athomo001@users.noreply.github.com>"
+extended-description = "Cliente de escritorio para SSH, RDP, VNC, archivos y bases de datos."
+section = "net"
+depends = "$auto, libvulkan1, libxkbcommon-x11-0"
+assets = [
+    ["target/release/pudu", "usr/bin/", "755"],
+    ["../../installer/linux/pudu.desktop", "usr/share/applications/", "644"],
+    ["../../assets/pudu.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+]
+
+[package.metadata.generate-rpm]
+license = "Proprietary"
+assets = [
+    { source = "target/release/pudu", dest = "/usr/bin/pudu", mode = "755" },
+    { source = "installer/linux/pudu.desktop", dest = "/usr/share/applications/pudu.desktop", mode = "644" },
+    { source = "assets/pudu.png", dest = "/usr/share/icons/hicolor/256x256/apps/pudu.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+libxkbcommon-x11 = "*"
+

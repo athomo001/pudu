@@ -1,0 +1,28 @@
+name: pudu-test
+services:
+  varios:
+    build: .
+    ports:
+      - "127.0.0.1:22022:22"
+      - "127.0.0.1:22021:21"
+      - "127.0.0.1:30000-30009:30000-30009"
+      - "127.0.0.1:28443:8443"
+      - "127.0.0.1:25900:5900"
+      - "127.0.0.1:23389:3389"
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: prueba-123
+    ports: ["127.0.0.1:25433:5432"]
+  mariadb:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: prueba-123
+      MARIADB_DATABASE: app
+    ports: ["127.0.0.1:23306:3306"]
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: Prueba-123456
+    ports: ["127.0.0.1:21433:1433"]

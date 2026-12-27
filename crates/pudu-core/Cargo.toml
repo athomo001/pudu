@@ -1,0 +1,42 @@
+[package]
+name = "pudu-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+argon2 = "0.6.0"
+aws-lc-rs = "1"
+base64 = "0.22"
+chacha20poly1305 = "0.11.0"
+chrono = "0.4.46"
+directories = "6.0.0"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+ironrdp = { version = "0.19", features = ["connector", "session", "graphics", "input", "cliprdr"] }
+ironrdp-tls = { version = "0.3", features = ["rustls-aws-lc-rs"] }
+ironrdp-tokio = "0.14"
+keyring = "4.2.0"
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "aws-lc-rs"] }
+percent-encoding = "2.3.2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots", "stream"] }
+roxmltree = "0.21.3"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring", "rsa", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption"] }
+russh-sftp = "4.0.0"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+suppaftp = { version = "13", features = ["tokio-rustls-aws-lc-rs"] }
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+tiberius = { version = "0.13.0", default-features = false, features = ["tds80", "rustls-webpki-roots", "sql-browser-tokio", "winauth", "chrono"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
+tokio-postgres = "0.7.19"
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { version = "0.7.20", features = ["compat", "io"] }
+vnc-rs = "0.6"
+zeroize = { version = "1.9.2", features = ["derive"] }

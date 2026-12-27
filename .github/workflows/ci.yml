@@ -1,0 +1,115 @@
+name: CI
+
+# Cada subida de código a main publica una versión nueva. Si solo cambia documentación, no corre.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE*", ".github/FUNDING.yml"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE*", ".github/FUNDING.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Dos publicaciones a la vez calcularían el mismo número.
+concurrency:
+  group: ci-${{ github.ref }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # El último tag con el parche +1. Para subir a otra versión mayor o menor,
+      # escríbela en crates/pudu/Cargo.toml: gana la más alta.
+      - id: next
+        run: |
+          declared=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/pudu/Cargo.toml)
+          last=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sed 's/^v//' | sort -V | tail -1)
+          next=$declared
+          if [ -n "$last" ]; then
+            bumped="${last%.*}.$((${last##*.} + 1))"
+            next=$(printf '%s\n%s\n' "$declared" "$bumped" | sort -V | tail -1)
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    env:
+      # aws-lc (TLS) usa objetos ya ensamblados si no hay NASM en el runner.
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain de rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Poner la versión
+        shell: bash
+        run: |
+          sed -i 's/^version = ".*"/version = "${{ needs.version.outputs.version }}"/' crates/pudu/Cargo.toml
+          cargo update --workspace
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked -p pudu
+      - name: MSI y EXE
+        shell: pwsh
+        run: ./installer/build-msi.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pudu-windows
+          path: dist/
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # La versión más antigua disponible: el binario sirve en esa distribución y las posteriores.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo sh installer/linux-deps.sh
+      - name: Toolchain de rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Poner la versión
+        run: |
+          sed -i 's/^version = ".*"/version = "${{ needs.version.outputs.version }}"/' crates/pudu/Cargo.toml
+          cargo update --workspace
+      - run: cargo test --locked
+      - run: sh installer/build-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pudu-linux
+          path: dist/
+          if-no-files-found: error
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [version, windows, linux, audit]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pudu-*
+          path: dist
+          merge-multiple: true
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Pudu v$VERSION" --generate-notes

@@ -1,0 +1,1227 @@
+//! Pantallas de la ventana principal.
+
+use std::time::Instant;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, TitleBar};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use pudu_core::import::Preview;
+use pudu_core::model::{Data, Env, Profile, Protocol};
+
+use super::{Panel, Pudu};
+use crate::brand::pudu;
+
+/// Fondos de avatar; todos admiten texto blanco encima.
+const TINTS: [u32; 6] = [0xa4551f, 0x2f6f5e, 0x35618f, 0x7a4b8c, 0x8f3b4a, 0x6b6426];
+
+fn tint(text: &str) -> Rgba {
+    let sum: usize = text.bytes().map(usize::from).sum();
+    rgb(TINTS[sum % TINTS.len()])
+}
+
+fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_2xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+
+/// Tarjeta centrada para bloqueo, alta y formularios.
+fn sheet(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w(px(440.))
+        .p_8()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .shadow_lg()
+}
+
+/// Color del entorno; el texto va siempre al lado.
+pub(super) fn env_color(env: Env) -> Rgba {
+    rgb(match env {
+        Env::Production => 0xef4444,
+        Env::Testing => 0xd97706,
+        Env::Development => 0x16a34a,
+        Env::None => 0x64748b,
+    })
+}
+
+fn env_picker(
+    id: &'static str,
+    current: Env,
+    pick: fn(&mut Pudu, Env),
+    cx: &mut Context<Pudu>,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .children(Env::ALL.map(|env| {
+            Button::new((id, env as usize))
+                .small()
+                .label(env.label())
+                .map(|b| {
+                    if env == current {
+                        b.primary()
+                    } else {
+                        b.outline()
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    pick(this, env);
+                    cx.notify();
+                }))
+        }))
+}
+
+/// Sección de formulario dentro del panel lateral.
+fn form() -> Div {
+    div().flex().flex_col().gap_3().w_full()
+}
+
+fn hint(text: &'static str, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+fn heading(text: &'static str, subtitle: &'static str, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .pb_2()
+        .child(pudu(5.))
+        .child(title(text))
+        .child(hint(subtitle, cx))
+}
+
+impl Pudu {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Primero: los demás elementos dejan `cx` prestado.
+        let sponsor = self
+            .sponsor_button(cx)
+            .filter(|_| self.current_vault().is_some());
+        let muted = cx.theme().muted_foreground;
+        let vaults = self.vaults.iter().enumerate().map(|(index, slot)| {
+            let name = slot.open.as_ref().map(|v| v.data.name.clone());
+            let selected = index == self.current;
+            Button::new(("vault", index))
+                .small()
+                .map(|b| match &name {
+                    Some(name) => b.label(name.clone()),
+                    None => b.icon(IconName::Lock).label("Bloqueado"),
+                })
+                .map(|b| if selected { b.primary() } else { b.outline() })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.current = index;
+                    this.panel = Panel::Hosts;
+                    this.deleting = None;
+                    cx.notify();
+                }))
+        });
+        let open = self.current_vault().is_some();
+        let item = |id: &'static str, label: &'static str, icon: IconName, active: bool| {
+            Button::new(id)
+                .ghost()
+                .w_full()
+                .accessibility_label(label)
+                // El contenido propio a lo ancho alinea a la izquierda.
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(icon))
+                        .child(label),
+                )
+                .when(active, |b| b.bg(cx.theme().secondary))
+        };
+        let nav = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                item(
+                    "nav-hosts",
+                    "Hosts",
+                    IconName::Server,
+                    matches!(self.panel, Panel::Hosts),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.panel = Panel::Hosts;
+                    cx.notify();
+                })),
+            )
+            .child(
+                item(
+                    "nav-new",
+                    "Nuevo host",
+                    IconName::Plus,
+                    matches!(self.panel, Panel::AddHost),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.reset_host_form(window, cx);
+                    this.panel = Panel::AddHost;
+                    cx.notify();
+                })),
+            )
+            .child(
+                item(
+                    "nav-manage",
+                    "Identidades y grupos",
+                    IconName::Users,
+                    matches!(self.panel, Panel::Manage),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.panel = Panel::Manage;
+                    cx.notify();
+                })),
+            )
+            .child(
+                item("nav-files", "Archivos", IconName::FolderOpen, false)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_transfer(window, cx))),
+            )
+            .child(
+                item("nav-local", "Terminal local", IconName::Terminal, false).on_click(
+                    cx.listener(|this, _, window, cx| this.open_terminal(None, None, window, cx)),
+                ),
+            )
+            .child(
+                div()
+                    .pt_3()
+                    .px_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Importar"),
+            )
+            .child(
+                item("nav-file", "Archivo JSON o CSV", IconName::Upload, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.import_file(cx))),
+            )
+            .child(
+                item("nav-ssh", "~/.ssh/config", IconName::Download, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.preview_import(cx))),
+            );
+        let can_lock = self.vaults.iter().any(|v| v.password && v.open.is_some());
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_2()
+            .w(px(210.))
+            .h_full()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(vaults)
+                    .child(
+                        Button::new("add-vault")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .tooltip("Agregar vault")
+                            .accessibility_label("Agregar vault")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.panel = Panel::NewVault;
+                                this.set(&this.inputs.name.clone(), "", window, cx);
+                                this.clear_secrets(window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(open, |d| d.child(nav))
+            .child(div().flex_1())
+            .children(sponsor)
+            .when(open, |d| {
+                d.child(
+                    item(
+                        "nav-theme",
+                        "Apariencia",
+                        IconName::Palette,
+                        matches!(self.panel, Panel::Themes),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panel = Panel::Themes;
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                item("lock", "Bloquear", IconName::Lock, false)
+                    .disabled(!can_lock)
+                    .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+            )
+    }
+
+    /// Crece con cada token fallido y desaparece para siempre con uno válido.
+    fn sponsor_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let sponsor = self.sponsor.as_ref().filter(|s| !s.unlocked)?;
+        // Rosa de patrocinio, fijo en todos los temas para que destaque; admite texto blanco.
+        let style = ButtonCustomVariant::new(cx)
+            .color(rgb(0xdb2777).into())
+            .hover(rgb(0xbe185d).into())
+            .active(rgb(0x9d174d).into())
+            .foreground(white())
+            .shadow(true);
+        let button = Button::new("nav-sponsor")
+            .custom(style)
+            // En reposo la variante propia solo tiñe al 20 %.
+            .bg(rgb(0xdb2777))
+            .w_full()
+            .h(px(44. + 10. * sponsor.scale() as f32))
+            .font_weight(FontWeight::BOLD)
+            .icon(IconName::Heart)
+            .label("Patrocinar")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.panel = Panel::Sponsor;
+                cx.notify();
+            }));
+        Some(button)
+    }
+
+    fn sponsor_panel(&self, cx: &mut Context<Self>) -> Div {
+        let id = self
+            .sponsor
+            .as_ref()
+            .map(|s| s.instance_id.clone())
+            .unwrap_or_default();
+        form()
+            .child(title("Patrocinar"))
+            .child(hint(
+                "Pudu funciona completo sin pagar. Si patrocinas, envía este identificador y recibirás un token que quita el botón.",
+                cx,
+            ))
+            .child(
+                Button::new("sponsor-github")
+                    .primary()
+                    .icon(IconName::Heart)
+                    .label("Patrocinar en GitHub")
+                    .on_click(|_, _, cx| cx.open_url("https://github.com/sponsors/athomo001")),
+            )
+            .child(div().text_xs().child(id.clone()))
+            .child(
+                Button::new("sponsor-copy")
+                    .outline()
+                    .icon(IconName::Copy)
+                    .label("Copiar identificador")
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
+                    }),
+            )
+            .child(Input::new(&self.inputs.token))
+            .child(
+                Button::new("sponsor-unlock")
+                    .outline()
+                    .label("Quitar el botón")
+                    .on_click(cx.listener(|this, _, window, cx| this.unlock_sponsor(window, cx))),
+            )
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.vaults.get(self.current).map(|v| v.path.clone());
+        let active = match self.panel {
+            Panel::Terminal(id) => Some(id),
+            _ => None,
+        };
+        let tabs = self
+            .tabs
+            .iter()
+            .filter(|t| Some(&t.vault) == path.as_ref())
+            .map(|tab| {
+                let id = tab.id();
+                // La terminal cambia su título según lo que ejecuta.
+                let label = match &tab.terminal {
+                    Some(terminal) => terminal.read(cx).title.clone(),
+                    None => tab.title.clone(),
+                };
+                let icon = tab.icon;
+                div()
+                    .flex()
+                    .items_center()
+                    .rounded(cx.theme().radius)
+                    .when(active == Some(id), |d| d.bg(cx.theme().secondary))
+                    .child(
+                        Button::new(("tab", id))
+                            .ghost()
+                            .small()
+                            .icon(icon)
+                            .label(match tab.env {
+                                Env::None => label,
+                                env => format!("{label} · {}", env.label()).into(),
+                            })
+                            .when(tab.env != Env::None, |b| b.text_color(env_color(tab.env)))
+                            .when(active == Some(id) && tab.env == Env::None, |b| {
+                                b.text_color(cx.theme().primary)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(tab) = this.tabs.iter().find(|t| t.id() == id) {
+                                    window.focus(&tab.focus, cx);
+                                    this.panel = Panel::Terminal(id);
+                                    this.load_notes(window, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(("close", id))
+                            .ghost()
+                            .small()
+                            .icon(IconName::X)
+                            .tooltip("Cerrar pestaña")
+                            .accessibility_label("Cerrar pestaña")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tabs.retain(|t| t.id() != id);
+                                if matches!(this.panel, Panel::Terminal(open) if open == id) {
+                                    this.panel = Panel::Hosts;
+                                }
+                                cx.notify();
+                            })),
+                    )
+            });
+        let hosts_active = !matches!(self.panel, Panel::Terminal(_));
+        let open = self.current_vault().is_some();
+        // `occlude` evita que un clic en las pestañas arrastre la ventana.
+        let strip = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .occlude()
+            .child(
+                Button::new("hosts")
+                    .ghost()
+                    .small()
+                    .icon(IconName::LayoutGrid)
+                    .label("Hosts")
+                    .when(hosts_active, |b| b.bg(cx.theme().secondary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panel = Panel::Hosts;
+                        cx.notify();
+                    })),
+            )
+            .children(tabs)
+            .child(
+                Button::new("local")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .tooltip("Nueva terminal local")
+                    .accessibility_label("Nueva terminal local")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_terminal(None, None, window, cx)
+                    })),
+            );
+        TitleBar::new().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .overflow_hidden()
+                .child(pudu(1.5))
+                .when(open, |d| d.child(strip)),
+        )
+    }
+
+    /// Ficha vertical: caben muchas y se distinguen por sus iniciales.
+    fn tile(&self, data: &Data, profile: &Profile, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = profile.id;
+        let endpoint = match profile.protocol {
+            Protocol::Ssh => format!(
+                "{}{}",
+                profile
+                    .user
+                    .as_ref()
+                    .map_or(String::new(), |u| format!("{u}@")),
+                profile.host
+            ),
+            _ => profile.host.clone(),
+        };
+        let confirming = self.deleting == Some(id);
+        let accent = cx.theme().primary;
+        let muted = cx.theme().muted_foreground;
+        let env = data.env_of(profile);
+        let favorite = profile.favorite;
+        let star = if favorite {
+            "Quitar de favoritos"
+        } else {
+            "Marcar como favorito"
+        };
+        let initials: String = profile.name.chars().take(2).collect();
+        let kind = match profile.protocol {
+            Protocol::Ssh => "SSH",
+            Protocol::Web => "WEB",
+            Protocol::Ftp if profile.host.starts_with("ftp://") => "FTP sin cifrar",
+            Protocol::Ftp => "FTPS",
+            Protocol::WebDav => "WEBDAV",
+            Protocol::Database => "BD",
+            Protocol::Vnc => "VNC",
+            Protocol::Rdp => "RDP",
+        };
+        let icon_button = |name: &'static str, icon: IconName, label: &'static str| {
+            Button::new((name, id as usize))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .tooltip(label)
+                .accessibility_label(label)
+        };
+        div()
+            .id(("tile", id as usize))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_0p5()
+            .w(px(168.))
+            .px_3()
+            .py_2()
+            .rounded(px(18.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .hover(|d| d.border_color(accent).shadow_md())
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_xs().text_color(muted).child(kind))
+                    .child(
+                        icon_button("star", IconName::Star, star)
+                            .when(favorite, |b| b.text_color(rgb(0xf59e0b)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit(|data| {
+                                    if let Some(p) = data.profiles.iter_mut().find(|p| p.id == id) {
+                                        p.favorite = !p.favorite;
+                                    }
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(44.))
+                    .rounded_full()
+                    .bg(tint(&profile.name))
+                    .text_color(rgb(0xffffff))
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    // El anillo repite el entorno, que además va escrito debajo.
+                    .when(env != Env::None, |d| {
+                        d.border_3().border_color(env_color(env))
+                    })
+                    .child(initials.to_uppercase()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(profile.name.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(endpoint),
+            )
+            .child(
+                div()
+                    .h(px(16.))
+                    .text_xs()
+                    .text_color(env_color(env))
+                    .when(env != Env::None, |d| d.child(env.label())),
+            )
+            .child(
+                Button::new(("connect", id as usize))
+                    .outline()
+                    .small()
+                    .w_full()
+                    .label("Conectar")
+                    .on_click(cx.listener(move |this, _, window, cx| this.connect(id, window, cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        icon_button("edit", IconName::Pencil, "Editar host").on_click(
+                            cx.listener(move |this, _, window, cx| this.edit_host(id, window, cx)),
+                        ),
+                    )
+                    .child(
+                        icon_button("copy", IconName::Copy, "Duplicar host").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.edit(|data| data.duplicate_profile(id));
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button("delete", IconName::Trash, "Eliminar host")
+                            .when(confirming, |b| b.label("¿Borrar?"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.delete_host(id, cx))),
+                    ),
+            )
+    }
+
+    fn hosts(&self, data: &Data, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let quick = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(280.))
+                    .child(Input::new(&self.inputs.quick).prefix(Icon::new(IconName::Zap))),
+            )
+            .child(
+                div().w(px(280.)).child(
+                    Input::new(&self.inputs.quick_password)
+                        .prefix(Icon::new(IconName::KeyRound))
+                        .mask_toggle(),
+                ),
+            )
+            .child(
+                Button::new("quick")
+                    .primary()
+                    .label("Conectar")
+                    .on_click(cx.listener(|this, _, window, cx| this.quick_connect(window, cx))),
+            );
+        let search = Self::value(&self.inputs.search, cx).to_lowercase();
+        let group_name = |profile: &Profile| {
+            data.groups
+                .iter()
+                .find(|g| Some(g.id) == profile.group)
+                .map(|g| g.name.clone())
+        };
+        let mut shown: Vec<(u8, String, &Profile)> = data
+            .profiles
+            .iter()
+            .filter_map(|p| {
+                let group = group_name(p);
+                let haystack = format!(
+                    "{} {} {} {}",
+                    p.name,
+                    p.host,
+                    p.user.as_deref().unwrap_or_default(),
+                    group.as_deref().unwrap_or_default()
+                );
+                haystack.to_lowercase().contains(&search).then(|| {
+                    let (rank, section) = match group {
+                        _ if p.favorite => (0, "Favoritos".to_string()),
+                        Some(group) => (1, group),
+                        None => (2, "Sin grupo".to_string()),
+                    };
+                    (rank, section, p)
+                })
+            })
+            .collect();
+        shown.sort_by_key(|(rank, section, p)| (*rank, section.clone(), p.name.to_lowercase()));
+        let mut sections: Vec<(String, Vec<AnyElement>)> = Vec::new();
+        for (_, section, profile) in &shown {
+            if sections.last().is_none_or(|(name, _)| name != section) {
+                sections.push((section.clone(), Vec::new()));
+            }
+            let tile = self.tile(data, profile, cx).into_any_element();
+            if let Some((_, tiles)) = sections.last_mut() {
+                tiles.push(tile);
+            }
+        }
+        let list = sections.into_iter().map(|(name, tiles)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child(name))
+                .child(div().flex().flex_wrap().gap_3().children(tiles))
+        });
+        let mut used: Vec<&Profile> = data.profiles.iter().filter(|p| p.last_used > 0).collect();
+        used.sort_by_key(|p| std::cmp::Reverse(p.last_used));
+        let recent: Vec<_> = used
+            .into_iter()
+            .take(5)
+            .map(|profile| {
+                let id = profile.id;
+                Button::new(("recent", id as usize))
+                    .ghost()
+                    .small()
+                    .label(profile.name.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| this.connect(id, window, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let count = match data.profiles.len() {
+            1 => "1 host".to_string(),
+            n => format!("{n} hosts"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(title(data.name.clone()))
+                    .child(div().text_sm().text_color(muted).child(count))
+                    .child(div().flex_1())
+                    .child(div().w(px(340.)).child(Input::new(&self.inputs.search))),
+            )
+            .child(quick)
+            .when(!recent.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(hint("Recientes", cx))
+                        .children(recent),
+                )
+            })
+            .when(data.profiles.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .py_8()
+                        .child(pudu(8.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Aún no hay hosts en este vault"),
+                        )
+                        .child(hint(
+                            "Crea uno o impórtalos desde el menú de la izquierda.",
+                            cx,
+                        )),
+                )
+            })
+            .child(div().flex().flex_col().gap_4().children(list))
+    }
+
+    fn new_vault(&self, cx: &mut Context<Self>) -> Div {
+        sheet(cx)
+            .child(heading("Nuevo vault", "Tus hosts y secretos, cifrados en este equipo.", cx))
+            .child(Input::new(&self.inputs.name))
+            .child(Input::new(&self.inputs.password).mask_toggle())
+            .child(Input::new(&self.inputs.repeat).mask_toggle())
+            .child(Input::new(&self.inputs.idle))
+            .child(
+                Button::new("with-password")
+                    .primary()
+                    .icon(IconName::Lock)
+                    .label("Crear con contraseña")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_vault(true, window, cx))),
+            )
+            .child(hint("Si la olvidas, el vault no se puede recuperar.", cx))
+            .child(
+                Button::new("no-password")
+                    .outline()
+                    .label("Crear sin contraseña")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_vault(false, window, cx))),
+            )
+            .child(hint("La clave queda en el almacén del sistema: quien use tu cuenta del equipo podrá abrirlo.", cx))
+    }
+
+    fn add_host_form(&self, cx: &mut Context<Self>) -> Div {
+        let i = &self.inputs;
+        let current = self.protocol;
+        let muted = cx.theme().muted_foreground;
+        let section = |text: &'static str| div().pt_2().text_xs().text_color(muted).child(text);
+        let selector = div()
+            .id("protocol")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().input)
+            .cursor_pointer()
+            .child(div().flex_1().child(current.label()))
+            .child(Icon::new(IconName::ChevronDown))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.picking_protocol = !this.picking_protocol;
+                cx.notify();
+            }));
+        let options = Protocol::ALL.map(|protocol| {
+            div()
+                .id(protocol.label())
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .text_sm()
+                .when(protocol == current, |d| d.text_color(cx.theme().primary))
+                .child(div().flex_1().child(protocol.label()))
+                .cursor_pointer()
+                .hover(|d| d.bg(cx.theme().secondary))
+                .when(protocol == current, |d| d.child(Icon::new(IconName::Check)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.protocol = protocol;
+                    this.picking_protocol = false;
+                    cx.notify();
+                }))
+        });
+        let form = form()
+            .child(title(if self.editing.is_some() {
+                "Editar host"
+            } else {
+                "Nuevo host"
+            }))
+            .child(section("PROTOCOLO"))
+            .child(selector)
+            .when(self.picking_protocol, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .children(options),
+                )
+            })
+            .child(section("GENERAL"))
+            .child(Input::new(&i.host_name));
+        let password = || Input::new(&i.host_password).mask_toggle();
+        let form = form.child(Input::new(&i.address)).child(hint(
+            match current {
+                Protocol::Ssh => "usuario@host:puerto",
+                Protocol::Web => "Escribe la URL completa; se abre en tu navegador.",
+                Protocol::Ftp => {
+                    "usuario@host:puerto (FTPS). Con ftp:// delante va sin cifrar: la \
+                     contraseña viaja en claro."
+                }
+                Protocol::WebDav => "https://usuario@host/ruta",
+                Protocol::Database => {
+                    "postgres://usuario@host/base, mysql://, sqlserver:// o sqlite:C:\\ruta.db"
+                }
+                Protocol::Vnc => "host o host:puerto",
+                Protocol::Rdp => "usuario@host (con dominio: DOMINIO\\usuario@host)",
+            },
+            cx,
+        ));
+        let form = match current {
+            Protocol::Web => form,
+            Protocol::Ssh => form
+                .child(section("AUTENTICACIÓN"))
+                .child(password())
+                .child(Input::new(&i.key_file))
+                .child(Input::new(&i.identity))
+                .child(section("RED"))
+                .child(Input::new(&i.jump)),
+            Protocol::Ftp | Protocol::WebDav => form
+                .child(section("AUTENTICACIÓN"))
+                .child(password())
+                .child(Input::new(&i.identity)),
+            Protocol::Database | Protocol::Vnc | Protocol::Rdp => form
+                .child(section("AUTENTICACIÓN"))
+                .child(password())
+                .child(Input::new(&i.identity))
+                .child(section("RED"))
+                .child(Input::new(&i.jump)),
+        };
+        let form = form
+            .child(section("ORGANIZACIÓN"))
+            .child(Input::new(&i.group))
+            .child(env_picker(
+                "host-env",
+                self.host_env,
+                |this, env| this.host_env = env,
+                cx,
+            ));
+        form.child(
+            div()
+                .flex()
+                .gap_2()
+                .pt_3()
+                .justify_end()
+                .child(
+                    Button::new("cancel")
+                        .ghost()
+                        .label("Cancelar")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.panel = Panel::Hosts;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("save-host")
+                        .primary()
+                        .label("Guardar")
+                        .on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx))),
+                ),
+        )
+    }
+
+    fn manage(&self, data: &Data, cx: &mut Context<Self>) -> Div {
+        let i = &self.inputs;
+        let muted = cx.theme().muted_foreground;
+        let row = |name: String, detail: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(detail),
+                )
+        };
+        let identities: Vec<_> = data
+            .identities
+            .iter()
+            .map(|identity| {
+                let id = identity.id;
+                let secret = if identity.secret_ref.is_some() {
+                    " · con contraseña"
+                } else {
+                    ""
+                };
+                row(identity.name.clone(), format!("{}{secret}", identity.user)).child(
+                    Button::new(("drop-identity", id as usize))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .tooltip("Eliminar identidad")
+                        .accessibility_label("Eliminar identidad")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(|data| data.remove_identity(id));
+                            cx.notify();
+                        })),
+                )
+            })
+            .collect();
+        let groups: Vec<_> = data
+            .groups
+            .iter()
+            .map(|group| {
+                let id = group.id;
+                let hosts = data.profiles.iter().filter(|p| p.group == Some(id)).count();
+                row(
+                    group.name.clone(),
+                    format!("{hosts} hosts · {}", group.env.label()),
+                )
+                .child(
+                    Button::new(("drop-group", id as usize))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .tooltip("Eliminar grupo")
+                        .accessibility_label("Eliminar grupo")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(|data| data.remove_group(id));
+                            cx.notify();
+                        })),
+                )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                form()
+                    .child(title("Identidades"))
+                    .child(hint(
+                        "Un usuario y contraseña que comparten varios hosts.",
+                        cx,
+                    ))
+                    .children(identities)
+                    .child(Input::new(&i.identity_name))
+                    .child(Input::new(&i.identity_user))
+                    .child(Input::new(&i.identity_password).mask_toggle())
+                    .child(
+                        Button::new("save-identity")
+                            .primary()
+                            .label("Guardar identidad")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_identity(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                form()
+                    .child(title("Grupos"))
+                    .child(hint(
+                        "Sus hosts heredan lo que no definan. Repetir un nombre lo reemplaza.",
+                        cx,
+                    ))
+                    .children(groups)
+                    .child(Input::new(&i.group_name))
+                    .child(Input::new(&i.group_user))
+                    .child(Input::new(&i.group_port))
+                    .child(Input::new(&i.group_identity))
+                    .child(Input::new(&i.group_jump))
+                    .child(env_picker(
+                        "group-env",
+                        self.group_env,
+                        |this, env| this.group_env = env,
+                        cx,
+                    ))
+                    .child(
+                        Button::new("save-group")
+                            .primary()
+                            .label("Guardar grupo")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_group(window, cx)),
+                            ),
+                    ),
+            )
+    }
+
+    fn import_preview(&self, preview: &Preview, cx: &mut Context<Self>) -> Div {
+        form()
+            .child(title(format!(
+                "Se importarán {} hosts",
+                preview.entries.len()
+            )))
+            .children(preview.entries.iter().map(|e| {
+                let secret = if e.secret.is_some() {
+                    " · con credencial"
+                } else {
+                    ""
+                };
+                let kind = e.profile.protocol.label();
+                div().child(format!(
+                    "{} → {} ({kind}{secret})",
+                    e.profile.name, e.profile.host
+                ))
+            }))
+            .when(preview.entries.iter().any(|e| e.secret.is_some()), |d| {
+                d.child(hint(
+                    "El archivo trae contraseñas o claves sin cifrar: bórralo después de importar.",
+                    cx,
+                ))
+            })
+            .children(preview.warnings.iter().map(|w| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(w.clone())
+            }))
+            .child(
+                Button::new("apply")
+                    .primary()
+                    .label("Importar")
+                    .on_click(cx.listener(|this, _, _, cx| this.apply_import(cx))),
+            )
+    }
+
+    fn lock_screen(&self, cx: &mut Context<Self>) -> Div {
+        sheet(cx)
+            .child(heading(
+                "Vault bloqueado",
+                "Escribe tu contraseña maestra.",
+                cx,
+            ))
+            .child(Input::new(&self.inputs.password).mask_toggle())
+            .child(
+                Button::new("unlock")
+                    .primary()
+                    .icon(IconName::LockOpen)
+                    .label(if self.busy {
+                        "Abriendo…"
+                    } else {
+                        "Desbloquear"
+                    })
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
+            )
+    }
+}
+
+impl Render for Pudu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = match self.panel {
+            Panel::Terminal(id) => self
+                .tabs
+                .iter()
+                .find(|t| t.id() == id)
+                .map(|t| t.view.clone()),
+            _ => None,
+        };
+        let content = if let Some(view) = terminal {
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .child(view)
+                .into_any_element()
+        } else {
+            let vault = self.current_vault();
+            let locked = vault.is_none() && !self.vaults.is_empty();
+            // Sin vault abierto solo hay un formulario, centrado.
+            let gate = match (&self.panel, vault) {
+                (Panel::NewVault, _) => Some(self.new_vault(cx)),
+                (_, None) if locked => Some(self.lock_screen(cx)),
+                (_, None) => Some(self.new_vault(cx)),
+                _ => None,
+            };
+            let drawer = match (&self.panel, vault) {
+                _ if gate.is_some() => None,
+                (Panel::AddHost, _) => Some(self.add_host_form(cx)),
+                (Panel::Import(preview), _) => Some(self.import_preview(preview, cx)),
+                (Panel::Manage, Some(vault)) => Some(self.manage(&vault.data, cx)),
+                (Panel::Themes, _) => {
+                    Some(form().child(title("Apariencia")).child(self.themes(cx)))
+                }
+                (Panel::Sponsor, _) => Some(self.sponsor_panel(cx)),
+                _ => None,
+            };
+            let centered = gate.is_some();
+            let body = gate.or_else(|| vault.map(|v| self.hosts(&v.data, cx)));
+            let list = div()
+                .id("content")
+                .flex_1()
+                .h_full()
+                .overflow_y_scroll()
+                .p_6()
+                .when(centered, |d| d.flex().flex_col().items_center())
+                .children(body);
+            let drawer = drawer.map(|body| {
+                div()
+                    .id("drawer")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(400.))
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .gap_2()
+                    .bg(cx.theme().sidebar)
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("close-drawer")
+                                .ghost()
+                                .small()
+                                .icon(IconName::X)
+                                .tooltip("Cerrar panel")
+                                .accessibility_label("Cerrar panel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.panel = Panel::Hosts;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(body)
+            });
+            div()
+                .flex()
+                .flex_1()
+                .overflow_hidden()
+                .child(list)
+                .children(drawer)
+                .into_any_element()
+        };
+        let message = self.message.clone().map(|message| {
+            div()
+                .id("message")
+                .flex()
+                .gap_2()
+                .m_2()
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .p_3()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().danger)
+                .cursor_pointer()
+                .child(Icon::new(IconName::TriangleAlert))
+                .child(div().flex_1().child(message))
+                .child(Icon::new(IconName::X))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.message = None;
+                    cx.notify();
+                }))
+        });
+
+        let open = self.current_vault().is_some();
+        let title_bar = self.title_bar(cx).into_any_element();
+        // Las herramientas son de la sesión: fuera de una pestaña no ocupan sitio.
+        self.sync_live(cx);
+        let session = open && self.active_tab().is_some_and(|t| t.terminal.is_some());
+        let tool_bar = session.then(|| self.tool_bar(cx));
+        let tools = if session { self.tool_panel(cx) } else { None };
+        let status = open.then(|| self.status_bar(cx));
+        let center = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .children(tool_bar)
+            .children(message)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(content)
+                    .children(tools),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            // Actividad del usuario para el bloqueo por inactividad; la salida de terminal no cuenta.
+            .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
+            .on_mouse_move(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
+            .child(title_bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.sidebar(cx))
+                    .child(center),
+            )
+            .children(status)
+    }
+}

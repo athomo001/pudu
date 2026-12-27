@@ -1,0 +1,126 @@
+# Pudu
+
+[Español](README.md) · **English**
+
+One program to reach your servers: SSH terminal, remote desktop, files and databases. Written in Rust with [GPUI](https://www.gpui.rs/). Local, no account, no telemetry: hosts and secrets are stored encrypted on your machine.
+
+> **Work in progress.** Tried by hand only on Windows 11. Check [the status](#status) before trusting it with anything important. The user interface is currently in Spanish only.
+
+![Grouped host list](docs/img/hosts.png)
+
+## Features
+
+| | |
+|---|---|
+| **Terminal** | SSH with host key verification, password, private key and jump hosts (ProxyJump). Local terminal. Monitor, processes, Docker, port forwarding, history, snippets and notes in a side panel. |
+| **Remote desktop** | RDP and VNC inside the window, with keyboard, mouse and **shared text clipboard**. |
+| **Files** | Two panes: SFTP, SCP, FTP/FTPS, WebDAV and this computer, with `sudo` when you need it. |
+| **Databases** | PostgreSQL, MySQL/MariaDB, SQL Server and SQLite, read-only until you turn writing on. |
+| **Security** | Encrypted vaults (Argon2id + XChaCha20-Poly1305), manual and idle lock. |
+
+### Two-pane file transfer
+
+![Copying as administrator between two panes](docs/img/archivos.png)
+
+- Drag from one pane to the other (or from Windows Explorer). Whole folders, a queue with progress and cancel.
+- **As administrator** ("Como administrador") reopens the pane with `sudo`, without `chmod`-ing anything. New files take the owner of their folder.
+- Falls back to SCP when the server has no SFTP (routers, Dropbear).
+- Never overwrites.
+
+### Terminal and hosts
+
+| Edit without losing sight of your hosts | Terminal with monitor |
+|---|---|
+| ![Side editing panel](docs/img/editar.png) | ![Local terminal and monitor](docs/img/monitor.png) |
+
+## Install (x86_64)
+
+Everything is on [**Releases**](https://github.com/athomo001/pudu/releases).
+
+| System | File |
+|---|---|
+| Windows | `.msi` (installer) or `.exe` (portable) |
+| Debian, Ubuntu 22.04 or later | `sudo apt install ./pudu-<version>-amd64.deb` |
+| Fedora and derivatives | `sudo dnf install ./pudu-<version>-x86_64.rpm` |
+| Any Linux | `chmod +x pudu-<version>-x86_64.AppImage` and run it |
+
+Linux needs Vulkan. Nothing is signed yet: Windows SmartScreen will warn you.
+
+## Usage
+
+1. Create a vault (with a master password, or with a key kept by Windows).
+2. Add a host ("Nuevo host") or import the ones you already have.
+3. Double-click or connect. For one-off sessions, quick connect accepts `user@host`, `rdp://user@host` and `vnc://host`.
+
+**Terminal:** selected text is copied when you release the mouse. Copy `Ctrl+Shift+C`, paste `Ctrl+Shift+V` or `Shift+Insert`.
+
+**RDP and VNC clipboard:** what you copy here reaches the remote when you use its tab, and what you copy there reaches your computer. Text only. Keep in mind that the remote machine can read it.
+
+**Sudo:** a password that worked is remembered in memory, per host, until you lock or close Pudu. It is never written to disk.
+
+### Importing connections
+
+JSON, CSV and `~/.ssh/config` imports show a preview before saving.
+
+- CSV with headers (`,`, `;` or tab): `name,host,port,username,password,protocol,notes`. Only `host` (or `url`) is required.
+- JSON: a list of objects with those fields, or an object with `connections` or `hosts`.
+- Folders, tags and snippets are not imported; the preview says what was skipped. Encrypted backups cannot be opened.
+
+## Status
+
+| Area | Status |
+|---|---|
+| SSH, terminal, vaults, hosts, import | Works on Windows |
+| RDP, VNC, FTP/FTPS, WebDAV, SCP, databases, port forwarding | Tested against containerised servers (not against Windows Server or macOS) |
+| RDP | No audio, drives or Kerberos; text-only clipboard; fixed 1600×900 resolution |
+| VNC | VNC password or no authentication; no VeNCrypt (use an SSH jump). Accented characters may arrive garbled in the clipboard, depending on the server |
+| SQL Server read-only | Not enforced by the server: Pudu only allows `SELECT`/`WITH`. Use a read-only user |
+| Files | No overwrite, resume or permission editing; one copy at a time. `sudo` tested on Alpine only |
+| Remote monitor, Docker and processes | Not tested against a real server |
+| Split views, workspace restore, persistent sessions | Pending |
+| Splash screen, distro icons, "system" theme | Pending |
+| Vault export and backup, sync | Pending |
+| Linux | Builds and packages (x86_64); the window has not been tried |
+| macOS | Not built or tested |
+
+## Building
+
+Requires Rust (version pinned in `rust-toolchain.toml`).
+
+```sh
+cargo run --release -p pudu
+cargo test
+```
+
+Tests against real servers (SSH, FTP, WebDAV, VNC, RDP and databases) need Docker:
+
+```sh
+docker compose -f crates/pudu-core/tests/servers/compose.yml up -d --build
+cargo test -p pudu-core --test servers -- --ignored
+docker compose -f crates/pudu-core/tests/servers/compose.yml down -v
+```
+
+For the MSI, with [WiX 3](https://github.com/wixtoolset/wix3/releases) installed: `pwsh installer/build-msi.ps1`.
+
+`PUDU_DATA_DIR` changes the data folder (handy for testing).
+
+For the Linux packages (on Ubuntu 22.04): `sudo sh installer/linux-deps.sh`, then `sh installer/build-linux.sh`.
+
+### Versions
+
+Every code push to `main` publishes a version on its own, adding 1 to the last number. Documentation-only changes (`.md`, `docs/`) publish nothing. To jump a major or minor version, write it in `crates/pudu/Cargo.toml`.
+
+## Provisional decisions
+
+- Argon2id with 64 MiB and 3 iterations; each vault has its own random key.
+- Accepted host keys are stored inside the vault.
+- Passwordless mode requires an OS credential store: there is no file fallback.
+- Passwords typed into the UI are not guaranteed to be wiped from memory.
+
+## Support the project
+
+[GitHub Sponsors](https://github.com/sponsors/athomo001).
+
+## License
+
+No license yet: all rights reserved.

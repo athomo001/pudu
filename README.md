@@ -1,0 +1,126 @@
+# Pudu
+
+**Español** · [English](README.en.md)
+
+Un solo programa para entrar a tus servidores: terminal SSH, escritorio remoto, archivos y bases de datos. Escrito en Rust con [GPUI](https://www.gpui.rs/). Local, sin cuenta y sin telemetría: los hosts y secretos se guardan cifrados en tu equipo.
+
+> **En desarrollo.** Probado a mano solo en Windows 11. Revisa [el estado](#estado) antes de confiarle algo importante.
+
+![Lista de hosts agrupados](docs/img/hosts.png)
+
+## Qué hace
+
+| | |
+|---|---|
+| **Terminal** | SSH con verificación de huella, contraseña, clave privada y saltos (ProxyJump). Terminal local. Monitor, procesos, Docker, puertos, historial, snippets y notas al costado. |
+| **Escritorio remoto** | RDP y VNC dentro de la ventana, con teclado, ratón y **portapapeles de texto compartido**. |
+| **Archivos** | Dos paneles: SFTP, SCP, FTP/FTPS, WebDAV y este equipo, con `sudo` cuando hace falta. |
+| **Bases de datos** | PostgreSQL, MySQL/MariaDB, SQL Server y SQLite, en solo lectura mientras no actives la escritura. |
+| **Seguridad** | Vaults cifrados (Argon2id + XChaCha20-Poly1305), bloqueo manual y por inactividad. |
+
+### Archivos en dos paneles
+
+![Copiando como administrador entre dos paneles](docs/img/archivos.png)
+
+- Arrastra de un panel a otro (o desde el Explorador de Windows). Carpetas completas, cola con progreso y cancelación.
+- **Como administrador** abre el panel con `sudo`, sin hacer `chmod` a nada. Lo que creas ahí toma el dueño de su carpeta.
+- Si el servidor no tiene SFTP (routers, Dropbear), usa SCP.
+- Nunca sobrescribe.
+
+### Terminal y hosts
+
+| Edición sin perder de vista los hosts | Terminal con monitor |
+|---|---|
+| ![Panel lateral de edición](docs/img/editar.png) | ![Terminal local y monitor](docs/img/monitor.png) |
+
+## Instalar (x86_64)
+
+Todo está en [**Releases**](https://github.com/athomo001/pudu/releases).
+
+| Sistema | Archivo |
+|---|---|
+| Windows | `.msi` (instalador) o `.exe` (portátil) |
+| Debian, Ubuntu 22.04 o posterior | `sudo apt install ./pudu-<versión>-amd64.deb` |
+| Fedora y derivadas | `sudo dnf install ./pudu-<versión>-x86_64.rpm` |
+| Cualquier Linux | `chmod +x pudu-<versión>-x86_64.AppImage` y ejecutarlo |
+
+Linux necesita Vulkan. Todavía nada está firmado: Windows SmartScreen mostrará un aviso.
+
+## Cómo se usa
+
+1. Crea un vault (con contraseña maestra, o con la clave guardada en Windows).
+2. **Nuevo host**, o importa los que ya tienes.
+3. Doble clic o «Conectar». Para algo puntual, la conexión rápida admite `usuario@host`, `rdp://usuario@host` y `vnc://host`.
+
+**Terminal:** al seleccionar texto se copia al soltar el ratón. Copiar `Ctrl+Shift+C`, pegar `Ctrl+Shift+V` o `Shift+Insert`.
+
+**Portapapeles en RDP y VNC:** lo que copias aquí llega al remoto cuando usas su pestaña, y lo que copias allá llega a tu equipo. Solo texto. Ten presente que el equipo remoto puede leerlo.
+
+**Sudo:** la contraseña que funcionó se recuerda en memoria, por host, hasta que bloqueas o cierras Pudu. No se escribe en disco.
+
+### Importar conexiones
+
+«Archivo JSON o CSV» y «~/.ssh/config» muestran una vista previa antes de guardar.
+
+- CSV con encabezados (`,`, `;` o tabulador): `name,host,port,username,password,protocol,notes`. Solo `host` (o `url`) es obligatoria.
+- JSON: lista de objetos con esos campos, o un objeto con `connections` o `hosts`.
+- No se importan carpetas, etiquetas ni snippets; la vista previa dice qué se omitió. Los respaldos cifrados no se abren.
+
+## Estado
+
+| Área | Estado |
+|---|---|
+| SSH, terminal, vaults, hosts, importación | Funciona en Windows |
+| RDP, VNC, FTP/FTPS, WebDAV, SCP, bases de datos, puertos | Probado contra servidores en contenedores (no contra Windows Server ni macOS) |
+| RDP | Sin audio, unidades ni Kerberos; portapapeles solo texto; resolución fija 1600×900 |
+| VNC | Contraseña VNC o sin autenticación; sin VeNCrypt (usa un salto SSH). Las tildes pueden llegar mal al portapapeles según el servidor |
+| SQL Server en solo lectura | El servidor no lo garantiza: Pudu solo admite `SELECT`/`WITH`. Usa un usuario de solo lectura |
+| Archivos | Sin sobrescribir, reanudar ni editar permisos; una copia a la vez. `sudo` probado solo en Alpine |
+| Monitor, Docker y procesos remotos | Sin probar contra un servidor real |
+| Divisiones, restaurar espacio de trabajo, sesiones persistentes | Pendiente |
+| Pantalla de carga, iconos de distribución, tema «sistema» | Pendiente |
+| Exportar y respaldar vaults, sincronizar | Pendiente |
+| Linux | Compila y se empaqueta (x86_64); la ventana no se ha probado |
+| macOS | Sin compilar ni probar |
+
+## Compilar
+
+Necesita Rust (la versión la fija `rust-toolchain.toml`).
+
+```sh
+cargo run --release -p pudu
+cargo test
+```
+
+Las pruebas contra servidores reales (SSH, FTP, WebDAV, VNC, RDP y bases de datos) necesitan Docker:
+
+```sh
+docker compose -f crates/pudu-core/tests/servers/compose.yml up -d --build
+cargo test -p pudu-core --test servers -- --ignored
+docker compose -f crates/pudu-core/tests/servers/compose.yml down -v
+```
+
+Para el MSI, con [WiX 3](https://github.com/wixtoolset/wix3/releases) instalado: `pwsh installer/build-msi.ps1`.
+
+La variable `PUDU_DATA_DIR` cambia la carpeta de datos (útil para pruebas).
+
+Para los paquetes de Linux (en Ubuntu 22.04): `sudo sh installer/linux-deps.sh` y luego `sh installer/build-linux.sh`.
+
+### Versiones
+
+Cada subida de código a `main` publica una versión sola, sumando 1 al último número. Los cambios solo de documentación (`.md`, `docs/`) no publican nada. Para saltar de versión mayor o menor, escríbela en `crates/pudu/Cargo.toml`.
+
+## Decisiones provisionales
+
+- Argon2id con 64 MiB y 3 iteraciones; cada vault tiene su propia clave aleatoria.
+- Las huellas de hosts aceptadas se guardan dentro del vault.
+- El modo sin contraseña exige un almacén de credenciales del sistema: no hay respaldo en archivo.
+- Las contraseñas escritas en la interfaz no se borran de memoria de forma garantizada.
+
+## Apoyar el proyecto
+
+[GitHub Sponsors](https://github.com/sponsors/athomo001).
+
+## Licencia
+
+Aún sin licencia: todos los derechos reservados.

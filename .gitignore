@@ -1,0 +1,11 @@
+/target
+/dist
+
+# Documentos internos y material de terceros: no se publican.
+# (investigacion/ contiene código AGPL de otro proyecto.)
+/00-spec/
+/investigacion/
+/prototipos/
+
+.env
+*.pudu
