@@ -61,7 +61,7 @@ jobs:
       - name: MSI y EXE
         shell: pwsh
         run: ./installer/build-msi.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pudu-windows
           path: dist/
@@ -83,7 +83,7 @@ jobs:
           cargo update --workspace
       - run: cargo test --locked
       - run: sh installer/build-linux.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pudu-linux
           path: dist/
