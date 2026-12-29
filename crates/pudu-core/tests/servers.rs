@@ -479,7 +479,7 @@ async fn rdp() {
     let screen = Shared::default();
     let run = |pinned: Option<String>, screen: Shared| async move {
         let route = [target("localhost", 23389, "tester")];
-        let link = net::open(&route, &BTreeMap::new()).await?;
+        let known = BTreeMap::new();
         let (input, commands) = mpsc::unbounded_channel();
         let options = desktop::Rdp {
             host: "localhost".into(),
@@ -490,7 +490,12 @@ async fn rdp() {
             size: (1024, 768),
         };
         let shown = screen.clone();
-        let session = desktop::rdp(link, options, screen.clone(), commands);
+        let session = desktop::rdp(
+            async || net::open(&route, &known).await,
+            options,
+            screen.clone(),
+            commands,
+        );
         let script = async move {
             let painted = wait_for(&screen, |width, pixels| {
                 width > 0 && pixels.chunks(4).any(|p| p[..3].iter().any(|c| *c != 0))

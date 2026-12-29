@@ -143,6 +143,9 @@ pub struct Pudu {
     flat_hosts: bool,
     /// Carpeta abierta: nombre del grupo en minúsculas.
     open_group: Option<String>,
+    /// Host recién soltado en un grupo, mientras dura su animación.
+    landed: Option<(Id, u64)>,
+    drops: u64,
     tunnels: tunnels::Tunnels,
     /// Ausente si no hay carpeta de datos donde recordar el estado.
     sponsor: Option<Sponsor>,
@@ -283,6 +286,8 @@ impl Pudu {
             group_env: Env::None,
             flat_hosts: false,
             open_group: None,
+            landed: None,
+            drops: 0,
             tunnels: Default::default(),
             sponsor: None,
             last_activity: Instant::now(),
@@ -774,8 +779,12 @@ impl Pudu {
         };
         let tab = self.tabs.remove(index);
         self.edit(|data| {
-            data.known_hosts
-                .insert(event.host.clone(), event.key.clone())
+            if event.key.is_empty() {
+                data.known_hosts.remove(&event.host);
+            } else {
+                data.known_hosts
+                    .insert(event.host.clone(), event.key.clone());
+            }
         });
         if let Some(draft) = tab.draft {
             return self.connect_draft(draft, window, cx);
@@ -786,7 +795,7 @@ impl Pudu {
             (None, Some(route)) => self.open_terminal(Some((tab.title, route)), None, window, cx),
             (None, None) => {
                 self.panel = Panel::Hosts;
-                self.message = Some("Huella guardada: vuelve a conectar".into());
+                self.message = Some("Huella actualizada: vuelve a conectar".into());
                 cx.notify();
             }
         }

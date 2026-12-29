@@ -45,7 +45,9 @@ One program to reach your servers: SSH terminal, remote desktop, files and datab
 - A group with several machines shows as a single thumbnail. Opening it brings them to the center; click outside or press `Esc` to close.
 - A group with a single machine shows the machine itself.
 - Prefer everything in view? Switch to **Secciones** (sections), next to the search box. The choice is remembered.
-- "CDC" and "cdc" are the same group.
+- Drag a machine onto a group to move it there.
+- Type a new name in "Grupo" while creating or editing a host and the group is created.
+- "CDC", "cdc" and "Cdc" are the same group; accents don't count either.
 
 ### Two-pane file transfer
 

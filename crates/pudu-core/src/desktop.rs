@@ -10,11 +10,17 @@ use ironrdp::cliprdr::pdu::{
     FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
     OwnedFormatDataResponse,
 };
+use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::connector::{self, ClientConnector, Credentials};
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp::pdu::rdp::server_redirection::{
+    ServerRedirectionFlags, ServerRedirectionPdu, redirection_text,
+};
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp_dvc::DrdynvcClient;
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use vnc::{VncConnector, VncEncoding, VncEvent, X11Event};
@@ -374,7 +380,7 @@ fn rdp_config(rdp: &Rdp) -> connector::Config {
         compression_type: None,
         pointer_software_rendering: true,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
+        support_dyn_vc_gfx_protocol: true,
         rdp_version: RdpVersion::V5_PLUS,
         performance_flags: Default::default(),
         desktop_scale_factor: 0,
@@ -516,6 +522,11 @@ impl CliprdrBackend for Clipboard {
     fn on_unlock(&mut self, _: LockDataId) {}
 }
 
+/// Canal gráfico (EGFX): el escritorio remoto de GNOME corta la sesión sin él.
+struct Graphics;
+
+impl GraphicsPipelineHandler for Graphics {}
+
 /// Ejecuta un paso del portapapeles y devuelve la trama a enviar, si la hay.
 fn clipboard_frame(
     stage: &mut ActiveStage,
@@ -546,22 +557,100 @@ fn clipboard_frame(
         .map_err(|e| fail(e.report()))
 }
 
+/// Texto UTF-16LE de una redirección, sin el nulo final.
+fn utf16_text(bytes: &[u8]) -> Result<String, SshError> {
+    let units = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b));
+    char::decode_utf16(units.take_while(|&unit| unit != 0))
+        .collect::<Result<_, _>>()
+        .map_err(fail)
+}
+
+/// Aplica a la siguiente conexión lo que pide el servidor: credenciales de un
+/// solo uso y la ficha que la lleva a su sesión.
+fn redirected(
+    mut config: connector::Config,
+    to: &ServerRedirectionPdu,
+    address: std::net::SocketAddr,
+) -> Result<ClientConnector, SshError> {
+    let encrypted = to
+        .flags
+        .contains(ServerRedirectionFlags::PASSWORD_IS_PK_ENCRYPTED);
+    if let Credentials::UsernamePassword { username, password } = &mut config.credentials {
+        if let Some(name) = &to.username {
+            *username = redirection_text(name).map_err(fail)?;
+        }
+        if let Some(secret) = to.password.as_ref().filter(|_| !encrypted) {
+            *password = utf16_text(secret)?;
+        }
+    }
+    if let Some(domain) = &to.domain {
+        config.domain = Some(redirection_text(domain).map_err(fail)?).filter(|d| !d.is_empty());
+    }
+    let mut sequence = ClientConnector::new(config, address);
+    if let Some(token) = &to.load_balance_info {
+        let token = String::from_utf8_lossy(token);
+        sequence =
+            sequence.with_load_balance_info(token.trim_end_matches(['\r', '\n', '\0']).to_string());
+    }
+    if encrypted {
+        let (Some(guid), Some(secret)) = (&to.redirection_guid, &to.password) else {
+            return Err(fail("La redirección del servidor llegó incompleta"));
+        };
+        sequence = sequence.with_rdstls_redirection(guid.clone(), secret.clone());
+    }
+    Ok(sequence)
+}
+
+/// `open` abre un enlace nuevo: el servidor puede pedir que se vuelva a conectar,
+/// como hace el inicio de sesión remoto de GNOME.
 pub async fn rdp(
-    link: Link,
+    mut open: impl AsyncFnMut() -> Result<Link, SshError>,
     rdp: Rdp,
     screen: Shared,
     mut input: UnboundedReceiver<Input>,
 ) -> Result<(), SshError> {
+    let mut redirection = None;
+    // GNOME redirige dos veces (pantalla de acceso y sesión); el tope corta bucles.
+    for _ in 0..5 {
+        let link = open().await?;
+        // shortcut: se vuelve siempre al mismo destino; un broker que mande a otro
+        // equipo necesitaría abrir el enlace hacia `target_net_address`.
+        redirection = session(link, &rdp, redirection.as_deref(), &screen, &mut input).await?;
+        if redirection.is_none() {
+            return Ok(());
+        }
+    }
+    Err(fail("El servidor redirigió la conexión demasiadas veces"))
+}
+
+/// Una conexión RDP. `Some` si el servidor pide continuar en otra.
+async fn session(
+    link: Link,
+    rdp: &Rdp,
+    redirection: Option<&ServerRedirectionPdu>,
+    screen: &Shared,
+    input: &mut UnboundedReceiver<Input>,
+) -> Result<Option<Box<ServerRedirectionPdu>>, SshError> {
     tls::init();
     let Link { stream, _hops } = link;
     let mut framed = TokioFramed::new(stream);
     let client_address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let mut sequence = ClientConnector::new(rdp_config(&rdp), client_address);
+    let mut sequence = match redirection {
+        Some(to) => redirected(rdp_config(rdp), to, client_address)?,
+        None => ClientConnector::new(rdp_config(rdp), client_address),
+    };
     let (steps, mut pending) = tokio::sync::mpsc::unbounded_channel();
     sequence.attach_static_channel(CliprdrClient::new(Box::new(Clipboard {
         steps,
         screen: screen.clone(),
     })));
+    // Sin decodificador H.264: el servidor usa los códecs que no lo necesitan.
+    let graphics = GraphicsPipelineClient::new(Box::new(Graphics), None);
+    sequence.attach_static_channel(DrdynvcClient::new().with_dynamic_channel(graphics));
     let upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut sequence)
         .await
         .map_err(|e| fail(e.report()))?;
@@ -596,12 +685,15 @@ pub async fn rdp(
         None,
     )
     .await
-    .and_then(connector::ConnectionOutcome::into_connected)
     .map_err(|e| fail(e.report()))?;
+    let connected = match connected {
+        connector::ConnectionOutcome::Redirected(next) => return Ok(Some(next)),
+        other => other.into_connected().map_err(|e| fail(e.report()))?,
+    };
 
     let size = connected.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
-    locked(&screen).resize(size.width, size.height)?;
+    locked(screen).resize(size.width, size.height)?;
     let activation = connected.activation_factory.clone();
     let mut stage = ActiveStageBuilder {
         static_channels: connected.static_channels,
@@ -634,7 +726,7 @@ pub async fn rdp(
                     .map_err(|e| fail(e.report()))?
             }
             command = input.recv() => {
-                let Some(command) = command else { return Ok(()) };
+                let Some(command) = command else { return Ok(None) };
                 if let Input::Clipboard(text) = command {
                     // Windows espera CRLF.
                     local = text.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -667,6 +759,13 @@ pub async fn rdp(
                     framed.write_all(&frame).await.map_err(fail)?;
                 }
                 ActiveStageOutput::GraphicsUpdate(region) => {
+                    // El canal gráfico puede cambiar el tamaño por su cuenta.
+                    {
+                        let mut screen = locked(screen);
+                        if (screen.width, screen.height) != (image.width(), image.height()) {
+                            screen.resize(image.width(), image.height())?;
+                        }
+                    }
                     let width = usize::from(image.width());
                     let columns = usize::from(region.left)..=usize::from(region.right);
                     let mut data = Vec::new();
@@ -682,10 +781,13 @@ pub async fn rdp(
                     }
                     let columns = region.right.saturating_sub(region.left) + 1;
                     let rows = region.bottom.saturating_sub(region.top) + 1;
-                    locked(&screen).blit(region.left, region.top, columns, rows, &data);
+                    locked(screen).blit(region.left, region.top, columns, rows, &data);
                 }
                 ActiveStageOutput::Terminate(reason) => {
                     return Err(fail(format!("El servidor cerró la sesión: {reason}")));
+                }
+                ActiveStageOutput::ServerRedirection(next) if !next.is_informational() => {
+                    return Ok(Some(next));
                 }
                 ActiveStageOutput::DeactivateAll => {
                     // Windows renegocia la sesión (inicio de sesión, cambio de resolución).
@@ -699,18 +801,21 @@ pub async fn rdp(
                         )
                         .await
                         .map_err(|e| fail(e.report()))?;
-                        if let connector::connection_activation::ConnectionActivationState::Finalized {
-                            desktop_size,
-                            share_id,
-                            ..
-                        } = reactivation.connection_activation_state()
-                        {
-                            break (desktop_size, share_id);
+                        match reactivation.connection_activation_state() {
+                            ConnectionActivationState::Finalized {
+                                desktop_size,
+                                share_id,
+                                ..
+                            } => break (desktop_size, share_id),
+                            ConnectionActivationState::Redirected { redirection } => {
+                                return Ok(Some(redirection));
+                            }
+                            _ => {}
                         }
                     };
                     stage.set_share_id(share_id);
                     image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
-                    locked(&screen).resize(size.width, size.height)?;
+                    locked(screen).resize(size.width, size.height)?;
                 }
                 _ => {}
             }
@@ -721,6 +826,12 @@ pub async fn rdp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirection_password_is_utf16_without_the_null() {
+        assert_eq!(utf16_text(b"a\0b\0\0\0x\0").ok().as_deref(), Some("ab"));
+        assert!(utf16_text(&[0, 0xd8, 0, 0]).is_err());
+    }
 
     /// Servidor VNC mínimo (sin contraseña): comprueba el portapapeles en los dos sentidos.
     #[tokio::test]

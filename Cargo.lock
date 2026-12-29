@@ -7007,6 +7007,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "ironrdp",
+ "ironrdp-dvc",
+ "ironrdp-egfx",
  "ironrdp-tls",
  "ironrdp-tokio",
  "keyring",

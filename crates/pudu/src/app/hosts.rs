@@ -42,6 +42,8 @@ pub(super) struct Draft {
     editing: Option<Id>,
     profile: Profile,
     password: String,
+    /// Grupo escrito que aún no existe: se crea al guardar.
+    new_group: String,
 }
 
 impl Draft {
@@ -52,6 +54,9 @@ impl Draft {
     /// Lo escribe en `data` y devuelve su id.
     pub(super) fn apply(&self, data: &mut Data) -> Id {
         let mut profile = self.profile.clone();
+        if profile.group.is_none() {
+            profile.group = data.group_or_create(&self.new_group);
+        }
         let web = profile.protocol == Protocol::Web;
         let stored = matches!(
             profile.secret_ref.and_then(|r| data.secrets.get(&r)),
@@ -277,14 +282,8 @@ impl Pudu {
             &joined
         };
         let data = &self.current_vault()?.data;
-        let group = match data.group_named(group) {
-            Some(found) => Some(found.id),
-            None if group.is_empty() => None,
-            None => {
-                self.fail(format!("No hay un grupo llamado «{group}»"), cx);
-                return None;
-            }
-        };
+        let new_group = group.to_string();
+        let group = data.group_named(group).map(|g| g.id);
         let identity = match data.identities.iter().find(|i| i.name == identity) {
             Some(found) => Some(found.id),
             None if identity.is_empty() => None,
@@ -341,6 +340,7 @@ impl Pudu {
             editing,
             profile,
             password,
+            new_group,
         })
     }
 
@@ -496,6 +496,7 @@ mod tests {
             editing: None,
             profile: Profile::default(),
             password: "a".into(),
+            new_group: "Nuevo".into(),
         };
         let id = draft.apply(&mut data);
         draft.editing = Some(id);
@@ -503,5 +504,6 @@ mod tests {
         draft.password = "b".into();
         assert_eq!(draft.apply(&mut data), id);
         assert_eq!((data.profiles.len(), data.secrets.len()), (1, 1));
+        assert_eq!(data.groups.len(), 1);
     }
 }

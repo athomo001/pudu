@@ -10,11 +10,84 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use pudu_core::import::Preview;
-use pudu_core::model::{Data, Env, Profile, Protocol};
+use pudu_core::model::{Data, Env, Id, Profile, Protocol, group_key};
 
 use super::workspace;
 use super::{Panel, Pudu};
 use crate::brand::pudu;
+
+/// Host que se arrastra hacia un grupo: se ve su ficha entera bajo el puntero.
+#[derive(Clone)]
+struct DraggedHost {
+    id: Id,
+    kind: &'static str,
+    name: SharedString,
+    endpoint: SharedString,
+    color: Rgba,
+}
+
+impl Render for DraggedHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let line = |text: SharedString| div().w_full().truncate().text_center().child(text);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .w(px(168.))
+            .px_3()
+            .py_2()
+            .rounded(px(18.))
+            .border_2()
+            .border_color(cx.theme().primary)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
+            .shadow_lg()
+            .opacity(0.92)
+            .child(div().w_full().text_xs().text_color(muted).child(self.kind))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(44.))
+                    .rounded_full()
+                    .bg(self.color)
+                    .text_color(rgb(0xffffff))
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.name.chars().take(2).collect::<String>().to_uppercase()),
+            )
+            .child(line(self.name.clone()).font_weight(FontWeight::SEMIBOLD))
+            .child(line(self.endpoint.clone()).text_xs().text_color(muted))
+    }
+}
+
+/// Hace que soltar un host sobre `target` lo mueva al grupo `name`.
+fn drop_into(target: Div, name: String, cx: &mut Context<Pudu>) -> Div {
+    let accent = cx.theme().primary;
+    target
+        .rounded(px(18.))
+        .drag_over::<DraggedHost>(move |style, _, _, _| style.bg(accent.opacity(0.3)).shadow_lg())
+        .on_drop(cx.listener(move |this, host: &DraggedHost, _, cx| {
+            let id = host.id;
+            let Some(data) = this.current_vault().map(|v| &v.data) else {
+                return;
+            };
+            let group = data.group_named(&name).map(|g| g.id);
+            // Soltarlo en su propio grupo no hace nada.
+            if group.is_none() || data.profile(id).is_none_or(|p| p.group == group) {
+                return;
+            }
+            this.edit(|data| {
+                if let Some(p) = data.profiles.iter_mut().find(|p| p.id == id) {
+                    p.group = group;
+                }
+            });
+            this.celebrate(id, cx);
+        }))
+}
 
 /// Fondos de avatar; todos admiten texto blanco encima.
 const TINTS: [u32; 6] = [0xa4551f, 0x2f6f5e, 0x35618f, 0x7a4b8c, 0x8f3b4a, 0x6b6426];
@@ -511,8 +584,16 @@ impl Pudu {
                 .tooltip(label)
                 .accessibility_label(label)
         };
+        let dragged = DraggedHost {
+            id,
+            kind,
+            name: profile.name.clone().into(),
+            endpoint: endpoint.clone().into(),
+            color: distro.map_or_else(|| tint(&profile.name), |d| rgb(d.2)),
+        };
         div()
             .id(("tile", id as usize))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .flex()
             .flex_col()
             .items_center()
@@ -629,12 +710,39 @@ impl Pudu {
             )
     }
 
+    /// Anima la llegada de un host a su grupo.
+    fn celebrate(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.drops += 1;
+        let drop = self.drops;
+        self.landed = Some((id, drop));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.landed == Some((id, drop)) {
+                    this.landed = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Miniatura de un grupo con varias máquinas; al abrirlo se ven.
     fn folder(&self, name: &str, members: &[&Profile], cx: &mut Context<Self>) -> AnyElement {
-        let key = name.to_lowercase();
+        let key = group_key(name);
         let accent = cx.theme().primary;
-        let minis = members.iter().take(4).map(|p| {
-            div()
+        let landed = self
+            .landed
+            .filter(|(id, _)| members.iter().any(|p| p.id == *id));
+        let mut shown: Vec<&Profile> = members.to_vec();
+        if let Some((id, _)) = landed {
+            shown.sort_by_key(|p| p.id != id);
+        }
+        let minis = shown.into_iter().take(4).map(|p| {
+            let mini = div()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -643,7 +751,21 @@ impl Pudu {
                 .bg(workspace::distro(&p.os).map_or_else(|| tint(&p.name), |d| rgb(d.2)))
                 .text_color(rgb(0xffffff))
                 .text_xs()
-                .child(p.name.chars().take(2).collect::<String>().to_uppercase())
+                .child(p.name.chars().take(2).collect::<String>().to_uppercase());
+            match landed.filter(|(id, _)| *id == p.id) {
+                Some((_, drop)) => mini
+                    .with_animation(
+                        ("mini-landing", drop),
+                        Animation::new(Duration::from_millis(600)).with_easing(ease_out_quint()),
+                        |d, t| {
+                            d.size(px(32. + 36. * (1. - t)))
+                                .border_2()
+                                .border_color(rgba(0xffffffff))
+                        },
+                    )
+                    .into_any_element(),
+                None => mini.into_any_element(),
+            }
         });
         let open = |key: String| {
             move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -651,7 +773,7 @@ impl Pudu {
                 cx.notify();
             }
         };
-        div()
+        let folder = div()
             .id(SharedString::from(format!("folder-{key}")))
             .flex()
             .flex_col()
@@ -690,7 +812,13 @@ impl Pudu {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{} hosts", members.len())),
+                    .map(|d| match landed {
+                        Some(_) => d
+                            .text_color(accent)
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!("¡Adentro! {} hosts", members.len())),
+                        None => d.child(format!("{} hosts", members.len())),
+                    }),
             )
             .child(
                 Button::new(SharedString::from(format!("open-{key}")))
@@ -699,6 +827,24 @@ impl Pudu {
                     .w_full()
                     .label("Abrir")
                     .on_click(cx.listener(open(key))),
+            );
+        let Some((_, drop)) = landed else {
+            return folder.into_any_element();
+        };
+        // Un salto y un brillo que se apaga.
+        folder
+            .with_animation(
+                ("folder-landing", drop),
+                Animation::new(Duration::from_millis(900)),
+                move |d, t| {
+                    let fade = 1. - t;
+                    let jump = (t * std::f32::consts::PI * 3.).sin().abs() * fade * fade;
+                    d.relative()
+                        .top(px(-18. * jump))
+                        .border_2()
+                        .border_color(accent)
+                        .bg(accent.opacity(0.35 * fade))
+                },
             )
             .into_any_element()
     }
@@ -717,7 +863,7 @@ impl Pudu {
             .filter(|p| {
                 data.groups
                     .iter()
-                    .any(|g| Some(g.id) == p.group && g.name.to_lowercase() == key)
+                    .any(|g| Some(g.id) == p.group && group_key(&g.name) == key)
             })
             .collect();
         if members.len() < 2 {
@@ -894,7 +1040,7 @@ impl Pudu {
             all.sort_by_key(|p| p.name.to_lowercase());
             for p in all {
                 if let Some(name) = group_name(p) {
-                    let entry = groups.entry(name.to_lowercase());
+                    let entry = groups.entry(group_key(&name));
                     entry.or_insert((name, Vec::new())).1.push(p);
                 }
             }
@@ -907,7 +1053,18 @@ impl Pudu {
             if sections.last().is_none_or(|(name, _)| name != section) {
                 sections.push((section.clone(), Vec::new()));
             }
-            let tile = self.tile(data, profile, cx).into_any_element();
+            let tile = self.tile(data, profile, cx);
+            let tile = match self.landed.filter(|(id, _)| *id == profile.id) {
+                Some((_, drop)) => div()
+                    .child(tile)
+                    .with_animation(
+                        ("tile-landing", drop),
+                        Animation::new(Duration::from_millis(500)).with_easing(ease_out_quint()),
+                        |d, t| d.relative().top(px(-40. * (1. - t))).opacity(t),
+                    )
+                    .into_any_element(),
+                None => tile.into_any_element(),
+            };
             if let Some((_, tiles)) = sections.last_mut() {
                 tiles.push(tile);
             }
@@ -917,10 +1074,14 @@ impl Pudu {
                 .values()
                 .filter_map(|(name, members)| match members.as_slice() {
                     // Un favorito solo ya está arriba.
-                    [only] => {
-                        (!only.favorite).then(|| self.tile(data, only, cx).into_any_element())
+                    [only] => (!only.favorite).then(|| {
+                        let tile = div().flex().child(self.tile(data, only, cx));
+                        drop_into(tile, name.clone(), cx).into_any_element()
+                    }),
+                    _ => {
+                        let folder = div().flex().child(self.folder(name, members, cx));
+                        Some(drop_into(folder, name.clone(), cx).into_any_element())
                     }
-                    _ => Some(self.folder(name, members, cx)),
                 })
                 .collect();
             if !tiles.is_empty() {
@@ -941,14 +1102,21 @@ impl Pudu {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_flat_hosts(flat, cx)))
         });
-        let list = sections.into_iter().map(|(name, tiles)| {
-            div()
+        let mut list = Vec::new();
+        for (name, tiles) in sections {
+            let target = data.group_named(&name).map(|g| g.name.clone());
+            let section = div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(div().text_xs().text_color(muted).child(name))
-                .child(div().flex().flex_wrap().gap_3().children(tiles))
-        });
+                .child(div().flex().flex_wrap().gap_3().children(tiles));
+            // En «Secciones», la franja entera de un grupo recibe hosts.
+            list.push(match target {
+                Some(name) => drop_into(section, name, cx),
+                None => section,
+            });
+        }
         let mut used: Vec<&Profile> = data.profiles.iter().filter(|p| p.last_used > 0).collect();
         used.sort_by_key(|p| std::cmp::Reverse(p.last_used));
         let recent: Vec<_> = used
@@ -1205,13 +1373,15 @@ impl Pudu {
                 .child(Input::new(&i.identity))
                 .child(Input::new(&i.jump)),
         };
-        let typed = Self::value(&i.group, cx).trim().to_lowercase();
+        let written = Self::value(&i.group, cx).trim().to_string();
+        let typed = group_key(&written);
         let existing: BTreeMap<String, String> = self
             .current_vault()
             .into_iter()
             .flat_map(|v| v.data.groups.iter().rev())
-            .map(|g| (g.name.to_lowercase(), g.name.clone()))
+            .map(|g| (group_key(&g.name), g.name.clone()))
             .collect();
+        let unknown = !typed.is_empty() && !existing.contains_key(&typed);
         let chips = existing.into_iter().map(|(key, name)| {
             let selected = key == typed;
             Button::new(SharedString::from(format!("pick-group-{key}")))
@@ -1226,7 +1396,15 @@ impl Pudu {
         });
         let form = form
             .child(Input::new(&i.group))
-            .child(div().flex().flex_wrap().gap_1().children(chips));
+            .child(div().flex().flex_wrap().gap_1().children(chips))
+            .when(unknown, |f| {
+                f.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(format!("Al guardar se creará el grupo «{written}»")),
+                )
+            });
         form.child(env_picker(
             "host-env",
             self.host_env,

@@ -52,6 +52,8 @@ pub struct DesktopView {
     held: Modifiers,
     status: Option<String>,
     unknown: Option<Unknown>,
+    /// Host cuya huella guardada ya no coincide.
+    changed: Option<String>,
     /// VNC sin salto SSH: imagen y teclado viajan sin cifrar.
     exposed: bool,
     /// Último texto que ambos lados ya tienen, para no devolverlo en bucle.
@@ -86,11 +88,11 @@ async fn session(
         known,
         ..
     } = to;
-    let link = net::open(&route, &known).await?;
     let Some(target) = route.last() else {
         return Ok(());
     };
     if protocol == Protocol::Vnc {
+        let link = net::open(&route, &known).await?;
         return desktop::vnc(link, password, screen, input).await;
     }
     let pinned = known
@@ -104,7 +106,7 @@ async fn session(
         pinned,
         size,
     };
-    desktop::rdp(link, rdp, screen, input).await
+    desktop::rdp(async || net::open(&route, &known).await, rdp, screen, input).await
 }
 
 /// Teclas de control y atajos. `None` = es texto y llega por el método de entrada,
@@ -188,7 +190,12 @@ impl DesktopView {
                             Some(unknown) => {
                                 (this.unknown, this.status) = (Some(unknown), None);
                             }
-                            None => this.status = Some(error.to_string()),
+                            None => {
+                                if let SshError::KeyChanged { host, .. } = &error {
+                                    this.changed = Some(host.clone());
+                                }
+                                this.status = Some(error.to_string());
+                            }
                         },
                         Err(oneshot::error::TryRecvError::Closed) => {
                             this.status = Some("La conexión se interrumpió".into());
@@ -214,6 +221,7 @@ impl DesktopView {
             held: Modifiers::default(),
             status,
             unknown: None,
+            changed: None,
             exposed,
             shared: String::new(),
             _frames: frames,
@@ -561,6 +569,19 @@ impl Render for DesktopView {
                     .bg(cx.theme().popover)
                     .text_color(cx.theme().foreground)
                     .child(status)
+            }))
+            .children(self.changed.clone().map(|host| {
+                div().p_3().child(
+                    UiButton::new("forget-key")
+                        .label("Olvidar la huella guardada (si sabes por qué cambió)")
+                        // Sin clave: se borra la guardada y se vuelve a preguntar.
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TrustHost {
+                                host: host.clone(),
+                                key: String::new(),
+                            });
+                        })),
+                )
             }))
             .child(surface.child(measure).children(picture))
     }

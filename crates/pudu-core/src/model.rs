@@ -130,6 +130,25 @@ pub struct Tunnel {
     pub destination: String,
 }
 
+/// Lo que identifica a un grupo: «Producción» y « PRODUCCION » son el mismo.
+pub fn group_key(name: &str) -> String {
+    let words = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    words
+        .to_lowercase()
+        .chars()
+        // Tildes sueltas (texto descompuesto, como el de macOS).
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c) || *c == '\u{303}')
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            c => c,
+        })
+        .collect()
+}
+
 /// `host:puerto`, con IPv6 entre corchetes.
 pub fn parse_destination(text: &str) -> Option<(String, u16)> {
     let (host, port) = text.trim().rsplit_once(':')?;
@@ -280,10 +299,28 @@ impl Data {
         }
     }
 
-    /// Sin distinguir mayúsculas: «CDC» y «cdc» son el mismo grupo.
+    /// Sin distinguir mayúsculas, tildes ni espacios de más (ver [`group_key`]).
     pub fn group_named(&self, name: &str) -> Option<&Group> {
-        let name = name.to_lowercase();
-        self.groups.iter().find(|g| g.name.to_lowercase() == name)
+        let key = group_key(name);
+        self.groups.iter().find(|g| group_key(&g.name) == key)
+    }
+
+    /// El grupo con ese nombre; si no existe, lo crea. `None` si va en blanco.
+    pub fn group_or_create(&mut self, name: &str) -> Option<Id> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(group) = self.group_named(&name) {
+            return Some(group.id);
+        }
+        let id = self.new_id();
+        self.groups.push(Group {
+            id,
+            name,
+            ..Group::default()
+        });
+        Some(id)
     }
 
     pub fn remove_group(&mut self, id: Id) {
@@ -490,6 +527,12 @@ mod tests {
         let name = data.groups[0].name.clone();
         assert!(data.group_named(&name.to_uppercase()).is_some());
         assert!(data.group_named(&name.to_lowercase()).is_some());
+        let groups = data.groups.len();
+        let id = data.group_or_create("  Área   Común ");
+        assert_eq!(data.group_or_create("AREA COMUN"), id);
+        assert_eq!(data.group_or_create("   "), None);
+        assert_eq!(data.groups.len(), groups + 1);
+        assert_ne!(group_key("año"), group_key("ano"));
         data.remove_group(2);
         assert_eq!(data.profiles[0].group, None);
     }

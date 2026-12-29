@@ -54,7 +54,9 @@ Un solo programa para entrar a tus servidores: terminal SSH, escritorio remoto, 
 - Un grupo con varias máquinas se ve como una sola miniatura. Al abrirlo aparecen al centro; se cierra con un clic afuera o con `Esc`.
 - Un grupo con una sola máquina muestra la máquina directamente.
 - ¿Prefieres todo a la vista? Cambia a **Secciones**, junto al buscador. La elección se recuerda.
-- «CDC» y «cdc» son el mismo grupo.
+- Arrastra una máquina sobre un grupo para moverla ahí.
+- Escribe un nombre nuevo en «Grupo» al crear o editar un host y el grupo se crea solo.
+- «CDC», «cdc» y «Cdc» son el mismo grupo; las tildes tampoco cuentan.
 
 ### Terminal y hosts
 
