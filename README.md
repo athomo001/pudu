@@ -25,7 +25,7 @@ Un solo programa para entrar a tus servidores: terminal SSH, escritorio remoto, 
 
 > **En desarrollo.** Probado a mano solo en Windows 11. Revisa [el estado](#estado) antes de confiarle algo importante.
 
-![Lista de hosts agrupados](docs/img/hosts.png)
+![Hosts ordenados en carpetas por grupo](docs/img/hosts.png)
 
 ## Qué hace
 
@@ -46,6 +46,15 @@ Un solo programa para entrar a tus servidores: terminal SSH, escritorio remoto, 
 - **Como administrador** abre el panel con `sudo`, sin hacer `chmod` a nada. Lo que creas ahí toma el dueño de su carpeta.
 - Si el servidor no tiene SFTP (routers, Dropbear), usa SCP.
 - Nunca sobrescribe.
+
+### Grupos como carpetas
+
+![Un grupo abierto con sus máquinas](docs/img/grupos.png)
+
+- Un grupo con varias máquinas se ve como una sola miniatura. Al abrirlo aparecen al centro; se cierra con un clic afuera o con `Esc`.
+- Un grupo con una sola máquina muestra la máquina directamente.
+- ¿Prefieres todo a la vista? Cambia a **Secciones**, junto al buscador. La elección se recuerda.
+- «CDC» y «cdc» son el mismo grupo.
 
 ### Terminal y hosts
 

@@ -25,7 +25,7 @@ One program to reach your servers: SSH terminal, remote desktop, files and datab
 
 > **Work in progress.** Tried by hand only on Windows 11. Check [the status](#status) before trusting it with anything important. The user interface is currently in Spanish only.
 
-![Grouped host list](docs/img/hosts.png)
+![Hosts organized in folders by group](docs/img/hosts.png)
 
 ## Features
 
@@ -37,6 +37,15 @@ One program to reach your servers: SSH terminal, remote desktop, files and datab
 | **Files** | Two panes: SFTP, SCP, FTP/FTPS, WebDAV and this computer, with `sudo` when you need it. |
 | **Databases** | PostgreSQL, MySQL/MariaDB, SQL Server and SQLite, read-only until you turn writing on. |
 | **Security** | Encrypted vaults (Argon2id + XChaCha20-Poly1305), manual and idle lock. |
+
+### Groups as folders
+
+![An open group showing its machines](docs/img/grupos.png)
+
+- A group with several machines shows as a single thumbnail. Opening it brings them to the center; click outside or press `Esc` to close.
+- A group with a single machine shows the machine itself.
+- Prefer everything in view? Switch to **Secciones** (sections), next to the search box. The choice is remembered.
+- "CDC" and "cdc" are the same group.
 
 ### Two-pane file transfer
 
