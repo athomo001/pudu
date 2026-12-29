@@ -7,7 +7,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub type Id = u64;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
     pub name: String,
@@ -63,7 +63,7 @@ impl Protocol {
         matches!(self, Protocol::Web | Protocol::WebDav | Protocol::Database)
     }
 
-    fn default_port(self) -> u16 {
+    pub fn default_port(self) -> u16 {
         match self {
             Protocol::Ftp => 21,
             Protocol::Vnc => 5900,

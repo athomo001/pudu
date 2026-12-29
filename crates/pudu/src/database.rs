@@ -12,7 +12,7 @@ use pudu_core::db::{self, Grid};
 use pudu_core::model::Target;
 
 use crate::live::on_session;
-use crate::terminal::{TrustHost, Unknown, trust_notice, unknown_of};
+use crate::terminal::{Connected, TrustHost, Unknown, trust_notice, unknown_of};
 
 pub struct DatabaseView {
     focus: FocusHandle,
@@ -27,6 +27,7 @@ pub struct DatabaseView {
 }
 
 impl EventEmitter<TrustHost> for DatabaseView {}
+impl EventEmitter<Connected> for DatabaseView {}
 
 impl DatabaseView {
     pub fn new(
@@ -52,6 +53,7 @@ impl DatabaseView {
                     Ok((db, tables)) => {
                         this.db = Some(Arc::new(db.into()));
                         this.tables = tables;
+                        cx.emit(Connected);
                     }
                     Err(error) => match unknown_of(&error) {
                         Some(unknown) => this.unknown = Some(unknown),

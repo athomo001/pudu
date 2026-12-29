@@ -15,7 +15,7 @@ use pudu_core::net;
 use pudu_core::ssh::SshError;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::terminal::{RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
+use crate::terminal::{Connected, RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
 
 /// Resoluciones RDP que se ofrecen; «Ajustar» usa además el tamaño de la pestaña.
 const SIZES: [(u16, u16); 5] = [
@@ -60,6 +60,7 @@ pub struct DesktopView {
 }
 
 impl EventEmitter<TrustHost> for DesktopView {}
+impl EventEmitter<Connected> for DesktopView {}
 
 /// `route` son los saltos y, al final, el escritorio de destino.
 #[derive(Clone)]
@@ -297,6 +298,7 @@ impl DesktopView {
             cx.drop_image(old, None);
         }
         self.status = None;
+        cx.emit(Connected);
         cx.notify();
     }
 

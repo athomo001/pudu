@@ -1,34 +1,87 @@
 //! Alta y edición de hosts, identidades y grupos.
 
 use gpui_kit::*;
-use pudu_core::model::{Env, Group, Id, Identity, Profile, Protocol, Secret, parse_quick};
+use pudu_core::model::{Data, Env, Group, Id, Identity, Profile, Protocol, Secret, parse_quick};
 
 use super::{Panel, Pudu, is_web_url};
 
-/// `usuario@host:puerto`, con IPv6 entre corchetes.
-fn address_of(profile: &Profile) -> String {
-    if profile.protocol.is_url() {
-        // En WebDAV el usuario se guarda aparte, pero se edita dentro de la URL.
-        return match (&profile.user, profile.host.split_once("://")) {
-            (Some(user), Some((scheme, rest))) => format!("{scheme}://{user}@{rest}"),
-            _ => profile.host.clone(),
-        };
+/// Las URL se editan enteras; en WebDAV el usuario se guarda aparte, pero va dentro.
+fn url_of(profile: &Profile) -> String {
+    match (&profile.user, profile.host.split_once("://")) {
+        (Some(user), Some((scheme, rest))) => format!("{scheme}://{user}@{rest}"),
+        _ => profile.host.clone(),
     }
-    let (scheme, host) = match profile.host.strip_prefix("ftp://") {
-        Some(host) => ("ftp://", host),
-        None => ("", profile.host.as_str()),
+}
+
+/// Junta los campos separados en `usuario@host:puerto`, con IPv6 entre corchetes.
+fn join_address(user: &str, host: &str, port: &str) -> String {
+    let (scheme, host) = ["ftp://", "ftps://"]
+        .into_iter()
+        .find_map(|s| Some((s, host.strip_prefix(s)?)))
+        .unwrap_or(("", host));
+    let user = match user {
+        "" => String::new(),
+        user => format!("{user}@"),
     };
-    let user = profile
-        .user
-        .as_ref()
-        .map_or(String::new(), |u| format!("{u}@"));
-    let host = if host.contains(':') {
+    // Un solo «:» es `host:puerto` escrito junto; dos o más, IPv6.
+    let host = if host.matches(':').count() > 1 && !host.contains('[') {
         format!("[{host}]")
     } else {
         host.to_string()
     };
-    let port = profile.port.map_or(String::new(), |p| format!(":{p}"));
+    let port = match port {
+        "" => String::new(),
+        port => format!(":{port}"),
+    };
     format!("{scheme}{user}{host}{port}")
+}
+
+/// Un host del formulario, aún sin guardar.
+#[derive(Clone)]
+pub(super) struct Draft {
+    editing: Option<Id>,
+    profile: Profile,
+    password: String,
+}
+
+impl Draft {
+    pub(super) fn is_web(&self) -> bool {
+        self.profile.protocol == Protocol::Web
+    }
+
+    /// Lo escribe en `data` y devuelve su id.
+    pub(super) fn apply(&self, data: &mut Data) -> Id {
+        let mut profile = self.profile.clone();
+        let web = profile.protocol == Protocol::Web;
+        let stored = matches!(
+            profile.secret_ref.and_then(|r| data.secrets.get(&r)),
+            Some(Secret::Password(_))
+        );
+        // El campo manda sobre una contraseña guardada; una clave importada se conserva.
+        let replace = stored || !self.password.is_empty() || web || profile.identity.is_some();
+        if replace && let Some(old) = profile.secret_ref.take() {
+            data.secrets.remove(&old);
+        }
+        if !web && !self.password.is_empty() {
+            let secret = data.new_id();
+            data.secrets
+                .insert(secret, Secret::Password(self.password.clone()));
+            profile.secret_ref = Some(secret);
+        }
+        match data.profiles.iter_mut().find(|p| p.id == profile.id) {
+            Some(old) if self.editing.is_some() => {
+                let id = profile.id;
+                *old = profile;
+                id
+            }
+            _ => {
+                profile.id = data.new_id();
+                let id = profile.id;
+                data.profiles.push(profile);
+                id
+            }
+        }
+    }
 }
 
 /// Dirección de cada protocolo tal como se guarda en el perfil.
@@ -82,7 +135,7 @@ fn parse_for(
         }
         Protocol::Ssh | Protocol::Vnc | Protocol::Rdp => {
             parse_address(address, user_optional || protocol != Protocol::Ssh)
-                .ok_or("La dirección debe ser usuario@host o usuario@host:puerto")
+                .ok_or("Revisa el usuario, el host y el puerto")
         }
     }
 }
@@ -98,11 +151,13 @@ pub(super) fn parse_address(address: &str, user_optional: bool) -> Option<Profil
 }
 
 impl Pudu {
-    fn host_fields(&self) -> [Entity<gpui_kit::component::input::InputState>; 7] {
+    fn host_fields(&self) -> [Entity<gpui_kit::component::input::InputState>; 9] {
         let i = &self.inputs;
         [
             &i.host_name,
             &i.address,
+            &i.port,
+            &i.user,
             &i.host_password,
             &i.key_file,
             &i.jump,
@@ -121,6 +176,17 @@ impl Pudu {
         self.host_persistent = false;
         self.protocol = Protocol::Ssh;
         self.picking_protocol = false;
+        self.advanced = false;
+        self.keep_form = false;
+        self.port_hint(window, cx);
+    }
+
+    /// El puerto del protocolo, a la vista sin fijarlo: vacío hereda el del grupo.
+    pub(super) fn port_hint(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let port = self.protocol.default_port().to_string();
+        self.inputs
+            .port
+            .update(cx, |input, cx| input.set_placeholder(port, window, cx));
     }
 
     pub(super) fn edit_host(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,7 +200,17 @@ impl Pudu {
         let name_of = |jump: Option<Id>| jump.and_then(|j| data.profile(j)).map(|p| p.name.clone());
         let values = [
             profile.name.clone(),
-            address_of(profile),
+            if profile.protocol.is_url() {
+                url_of(profile)
+            } else {
+                profile.host.clone()
+            },
+            profile.port.map(|p| p.to_string()).unwrap_or_default(),
+            if profile.protocol.is_url() {
+                String::new()
+            } else {
+                profile.user.clone().unwrap_or_default()
+            },
             // Se carga oculta; el ojo del campo la muestra.
             match profile.secret_ref.and_then(|r| data.secrets.get(&r)) {
                 Some(Secret::Password(password)) => password.clone(),
@@ -154,9 +230,16 @@ impl Pudu {
                 .unwrap_or_default(),
         ];
         let persistent = profile.persistent;
+        // Abierto si hay algo dentro que se esté usando.
+        let advanced = persistent
+            || profile.jump.is_some()
+            || profile.key_file.is_some()
+            || profile.identity.is_some();
         (self.protocol, self.host_env) = (profile.protocol, profile.env);
         self.host_persistent = persistent;
         self.editing = Some(id);
+        self.advanced = advanced;
+        self.port_hint(window, cx);
         for (input, value) in self.host_fields().iter().zip(values) {
             self.set(input, &value, window, cx);
         }
@@ -164,30 +247,50 @@ impl Pudu {
         cx.notify();
     }
 
-    pub(super) fn save_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let [name, address, password, key_file, jump, group, identity] =
-            self.host_fields().map(|input| Self::value(&input, cx));
+    fn draft(&mut self, cx: &mut Context<Self>) -> Option<Draft> {
+        let [
+            name,
+            address,
+            port,
+            user,
+            password,
+            key_file,
+            jump,
+            group,
+            identity,
+        ] = self.host_fields().map(|input| Self::value(&input, cx));
         let (name, address, jump) = (name.trim(), address.trim(), jump.trim());
         let (key_file, group, identity) = (key_file.trim(), group.trim(), identity.trim());
         let (protocol, editing) = (self.protocol, self.editing);
-        let (web, ssh) = (protocol == Protocol::Web, protocol == Protocol::Ssh);
+        let ssh = protocol == Protocol::Ssh;
         // Por dónde se puede saltar: FTP, WebDAV y Web no van por túnel.
         let tunnels = matches!(
             protocol,
             Protocol::Ssh | Protocol::Database | Protocol::Vnc | Protocol::Rdp
         );
-        let Some(data) = self.current_vault().map(|v| &v.data) else {
-            return;
+        let joined;
+        let address = if protocol.is_url() {
+            address
+        } else {
+            joined = join_address(user.trim(), address, port.trim());
+            &joined
         };
+        let data = &self.current_vault()?.data;
         let group = match data.groups.iter().find(|g| g.name == group) {
             Some(found) => Some(found.id),
             None if group.is_empty() => None,
-            None => return self.fail(format!("No hay un grupo llamado «{group}»"), cx),
+            None => {
+                self.fail(format!("No hay un grupo llamado «{group}»"), cx);
+                return None;
+            }
         };
         let identity = match data.identities.iter().find(|i| i.name == identity) {
             Some(found) => Some(found.id),
             None if identity.is_empty() => None,
-            None => return self.fail(format!("No hay una identidad llamada «{identity}»"), cx),
+            None => {
+                self.fail(format!("No hay una identidad llamada «{identity}»"), cx);
+                return None;
+            }
         };
         let jump = match data
             .profiles
@@ -196,13 +299,19 @@ impl Pudu {
         {
             Some(found) if tunnels => Some(found.id),
             None if tunnels && !jump.is_empty() => {
-                return self.fail(format!("No hay otro host SSH llamado «{jump}»"), cx);
+                {
+                    self.fail(format!("No hay otro host SSH llamado «{jump}»"), cx);
+                    return None;
+                };
             }
             _ => None,
         };
         let parsed = match parse_for(protocol, address, group.is_some() || identity.is_some()) {
             Ok(parsed) => parsed,
-            Err(help) => return self.fail(help, cx),
+            Err(help) => {
+                self.fail(help, cx);
+                return None;
+            }
         };
         let mut profile = editing
             .and_then(|id| data.profile(id).cloned())
@@ -227,29 +336,31 @@ impl Pudu {
         (profile.jump, profile.group, profile.identity) = (jump, group, identity);
         profile.env = self.host_env;
         profile.persistent = ssh && self.host_persistent;
+        Some(Draft {
+            editing,
+            profile,
+            password,
+        })
+    }
 
-        self.edit(|data| {
-            // El campo manda sobre una contraseña guardada; una clave importada se conserva.
-            let replace = stored.is_some() || !password.is_empty() || web || identity.is_some();
-            if replace && let Some(old) = profile.secret_ref.take() {
-                data.secrets.remove(&old);
-            }
-            if !web && !password.is_empty() {
-                let secret = data.new_id();
-                data.secrets.insert(secret, Secret::Password(password));
-                profile.secret_ref = Some(secret);
-            }
-            match data.profiles.iter_mut().find(|p| p.id == profile.id) {
-                Some(old) if editing.is_some() => *old = profile,
-                _ => {
-                    profile.id = data.new_id();
-                    data.profiles.push(profile);
-                }
-            }
-        });
+    pub(super) fn save_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(cx) else {
+            return;
+        };
+        self.edit(|data| draft.apply(data));
         self.reset_host_form(window, cx);
         self.panel = Panel::Hosts;
         cx.notify();
+    }
+
+    /// Conecta con lo escrito; se guarda solo si la conexión funciona.
+    pub(super) fn connect_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(cx) else {
+            return;
+        };
+        // Si falla, «Nuevo host» vuelve a mostrar lo escrito.
+        self.keep_form = true;
+        self.connect_draft(draft, window, cx);
     }
 
     pub(super) fn delete_host(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -356,5 +467,40 @@ impl Pudu {
         }
         self.group_env = Env::None;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Sin glob: el `test` de gpui taparía al de Rust.
+    use super::{Draft, join_address};
+    use pudu_core::model::{Data, Profile};
+
+    #[test]
+    fn joins_separate_fields() {
+        assert_eq!(join_address("root", "web", "2222"), "root@web:2222");
+        assert_eq!(join_address("root", "web:2222", ""), "root@web:2222");
+        assert_eq!(join_address("root", "fe80::1", ""), "root@[fe80::1]");
+        assert_eq!(
+            join_address("ana", "ftp://files", "21"),
+            "ftp://ana@files:21"
+        );
+        assert_eq!(join_address("", "root@web", ""), "root@web");
+    }
+
+    #[test]
+    fn draft_saves_once_and_edits_in_place() {
+        let mut data = Data::default();
+        let mut draft = Draft {
+            editing: None,
+            profile: Profile::default(),
+            password: "a".into(),
+        };
+        let id = draft.apply(&mut data);
+        draft.editing = Some(id);
+        draft.profile = data.profile(id).cloned().unwrap_or_default();
+        draft.password = "b".into();
+        assert_eq!(draft.apply(&mut data), id);
+        assert_eq!((data.profiles.len(), data.secrets.len()), (1, 1));
     }
 }

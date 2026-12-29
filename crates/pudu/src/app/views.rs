@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -173,7 +173,9 @@ impl Pudu {
                     matches!(self.panel, Panel::AddHost),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.reset_host_form(window, cx);
+                    if !this.keep_form {
+                        this.reset_host_form(window, cx);
+                    }
                     this.panel = Panel::AddHost;
                     cx.notify();
                 })),
@@ -830,8 +832,9 @@ impl Pudu {
                 .cursor_pointer()
                 .hover(|d| d.bg(cx.theme().secondary))
                 .when(protocol == current, |d| d.child(Icon::new(IconName::Check)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.protocol = protocol;
+                    this.port_hint(window, cx);
                     this.picking_protocol = false;
                     cx.notify();
                 }))
@@ -855,36 +858,76 @@ impl Pudu {
                         .children(options),
                 )
             })
-            .child(section("GENERAL"))
             .child(Input::new(&i.host_name));
         let password = || Input::new(&i.host_password).mask_toggle();
-        let form = form.child(Input::new(&i.address)).child(hint(
-            match current {
-                Protocol::Ssh => "usuario@host:puerto",
-                Protocol::Web => "Escribe la URL completa; se abre en tu navegador.",
-                Protocol::Ftp => {
-                    "usuario@host:puerto (FTPS). Con ftp:// delante va sin cifrar: la \
-                     contraseña viaja en claro."
-                }
-                Protocol::WebDav => "https://usuario@host/ruta",
-                Protocol::Database => {
-                    "postgres://usuario@host/base, mysql://, sqlserver:// o sqlite:C:\\ruta.db"
-                }
-                Protocol::Vnc => "host o host:puerto",
-                Protocol::Rdp => "usuario@host (con dominio: DOMINIO\\usuario@host)",
-            },
-            cx,
-        ));
+        let labeled = |text: &'static str, input: &Entity<InputState>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child(text))
+                .child(Input::new(input))
+        };
+        let form = if current.is_url() {
+            form.child(labeled("URL", &i.address)).child(hint(
+                match current {
+                    Protocol::Web => "Se abre en tu navegador.",
+                    Protocol::WebDav => "https://usuario@host/ruta",
+                    _ => {
+                        "postgres://usuario@host/base, mysql://, sqlserver:// o sqlite:C:\\ruta.db"
+                    }
+                },
+                cx,
+            ))
+        } else {
+            form.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(labeled("Host / IP", &i.address).flex_1())
+                    .child(labeled("Puerto", &i.port).w(px(90.))),
+            )
+            .child(Input::new(&i.user))
+        };
+        let form = if current == Protocol::Web {
+            form
+        } else {
+            form.child(password())
+        };
+        let form = form.when(current == Protocol::Ftp, |f| {
+            f.child(hint(
+                "FTPS. Con ftp:// delante del host va sin cifrar: la contraseña viaja en claro.",
+                cx,
+            ))
+        });
+        let advanced = div()
+            .id("advanced")
+            .flex()
+            .items_center()
+            .pt_2()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(muted)
+            .child(div().flex_1().child("Avanzado"))
+            .child(Icon::new(if self.advanced {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.advanced = !this.advanced;
+                cx.notify();
+            }));
+        let form = form.child(advanced);
+        if !self.advanced {
+            return form;
+        }
         let form = match current {
             Protocol::Web => form,
             Protocol::Ssh => form
-                .child(section("AUTENTICACIÓN"))
-                .child(password())
                 .child(Input::new(&i.key_file))
                 .child(Input::new(&i.identity))
-                .child(section("RED"))
                 .child(Input::new(&i.jump))
-                .child(section("SESIÓN"))
                 .child(
                     Button::new("persistent")
                         .map(|b| {
@@ -908,48 +951,49 @@ impl Pudu {
                     "La terminal sigue viva en el servidor si se corta. Requiere tmux allá.",
                     cx,
                 )),
-            Protocol::Ftp | Protocol::WebDav => form
-                .child(section("AUTENTICACIÓN"))
-                .child(password())
-                .child(Input::new(&i.identity)),
+            Protocol::Ftp | Protocol::WebDav => form.child(Input::new(&i.identity)),
             Protocol::Database | Protocol::Vnc | Protocol::Rdp => form
-                .child(section("AUTENTICACIÓN"))
-                .child(password())
                 .child(Input::new(&i.identity))
-                .child(section("RED"))
                 .child(Input::new(&i.jump)),
         };
-        let form = form
-            .child(section("ORGANIZACIÓN"))
-            .child(Input::new(&i.group))
-            .child(env_picker(
-                "host-env",
-                self.host_env,
-                |this, env| this.host_env = env,
-                cx,
-            ));
-        form.child(
-            div()
-                .flex()
-                .gap_2()
-                .pt_3()
-                .justify_end()
-                .child(
-                    Button::new("cancel")
-                        .ghost()
-                        .label("Cancelar")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.panel = Panel::Hosts;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("save-host")
-                        .primary()
-                        .label("Guardar")
-                        .on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx))),
-                ),
-        )
+        form.child(Input::new(&i.group)).child(env_picker(
+            "host-env",
+            self.host_env,
+            |this, env| this.host_env = env,
+            cx,
+        ))
+    }
+
+    /// Fuera de la zona con scroll: los botones no se pierden en ventanas bajas.
+    fn host_actions(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .gap_2()
+            .pt_2()
+            .justify_end()
+            .child(
+                Button::new("cancel")
+                    .ghost()
+                    .label("Cancelar")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reset_host_form(window, cx);
+                        this.panel = Panel::Hosts;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("save-host")
+                    .outline()
+                    .label("Guardar")
+                    .on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx))),
+            )
+            .child(
+                Button::new("connect-host")
+                    .primary()
+                    .label("Conectar")
+                    .on_click(cx.listener(|this, _, window, cx| this.connect_form(window, cx))),
+            )
     }
 
     fn manage(&self, data: &Data, cx: &mut Context<Self>) -> Div {
@@ -1187,6 +1231,8 @@ impl Render for Pudu {
                 .p_6()
                 .when(centered, |d| d.flex().flex_col().items_center())
                 .children(body);
+            let actions = (drawer.is_some() && matches!(self.panel, Panel::AddHost))
+                .then(|| self.host_actions(cx));
             let drawer = drawer.map(|body| {
                 div()
                     .id("drawer")
@@ -1195,7 +1241,6 @@ impl Render for Pudu {
                     .flex_none()
                     .w(px(400.))
                     .h_full()
-                    .overflow_y_scroll()
                     .p_4()
                     .gap_2()
                     .bg(cx.theme().sidebar)
@@ -1215,7 +1260,15 @@ impl Render for Pudu {
                                 })),
                         ),
                     )
-                    .child(body)
+                    .child(
+                        div()
+                            .id("drawer-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .children(actions)
             });
             div()
                 .flex()

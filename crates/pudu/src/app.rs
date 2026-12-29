@@ -27,7 +27,7 @@ use crate::brand::{self, Appearance};
 use crate::database::DatabaseView;
 use crate::live::{Kind, Live, Source, SudoMemory};
 use crate::remote_desktop::{DesktopView, Destination};
-use crate::terminal::{TerminalView, TrustHost};
+use crate::terminal::{Connected, TerminalView, TrustHost};
 use crate::transfer::{Connect, Host, OpenHost, TransferView};
 
 struct Slot {
@@ -47,6 +47,8 @@ struct Tab {
     /// `None` en la terminal local.
     route: Option<Arc<Vec<Target>>>,
     profile: Option<Id>,
+    /// Host del formulario que se guardará al conectar.
+    draft: Option<hosts::Draft>,
     env: Env,
     opened: Instant,
     /// Reenvíos de puertos abiertos en esta sesión; se cierran con la pestaña.
@@ -83,6 +85,8 @@ struct Inputs {
     quick_password: Entity<InputState>,
     host_name: Entity<InputState>,
     address: Entity<InputState>,
+    port: Entity<InputState>,
+    user: Entity<InputState>,
     host_password: Entity<InputState>,
     key_file: Entity<InputState>,
     jump: Entity<InputState>,
@@ -130,6 +134,10 @@ pub struct Pudu {
     editing: Option<Id>,
     host_env: Env,
     host_persistent: bool,
+    /// Acordeón «Avanzado» del formulario de host.
+    advanced: bool,
+    /// El formulario tiene datos de una conexión que aún no se guardó.
+    keep_form: bool,
     group_env: Env,
     tunnels: tunnels::Tunnels,
     /// Ausente si no hay carpeta de datos donde recordar el estado.
@@ -164,7 +172,9 @@ impl Pudu {
             quick: field("Conexión rápida: usuario@host, rdp:// o vnc://", false),
             quick_password: field("Contraseña (vacío: clave ~/.ssh)", true),
             host_name: field("Nombre", false),
-            address: field("Dirección", false),
+            address: field("192.168.1.1", false),
+            port: field("22", false),
+            user: field("Usuario", false),
             host_password: field("Contraseña (se guarda cifrada)", true),
             key_file: field("o ruta de clave privada, p. ej. ~/.ssh/id_ed25519", false),
             jump: field("Saltar por (nombre de otro host, opcional)", false),
@@ -264,6 +274,8 @@ impl Pudu {
             editing: None,
             host_env: Env::None,
             host_persistent: false,
+            advanced: false,
+            keep_form: false,
             group_env: Env::None,
             tunnels: Default::default(),
             sponsor: None,
@@ -667,7 +679,9 @@ impl Pudu {
                 let tmux = self.tmux_name(profile);
                 let view = cx.new(|cx| TerminalView::ssh(title, route.clone(), known, tmux, cx));
                 let trust = cx.subscribe_in(&view, window, Self::trust);
-                (view, Some(route), IconName::Server, Some(trust))
+                let ok = cx.subscribe_in(&view, window, Self::connected);
+                let events = Subscription::join(trust, ok);
+                (view, Some(route), IconName::Server, Some(events))
             }
         };
         let tab = Tab {
@@ -679,6 +693,7 @@ impl Pudu {
             terminal: Some(view),
             route,
             profile,
+            draft: None,
             env: Env::None,
             opened: Instant::now(),
             forwards: Vec::new(),
@@ -706,7 +721,7 @@ impl Pudu {
     }
 
     /// Pestaña de archivos, base de datos o escritorio remoto.
-    fn open_view<V: Render + Focusable + EventEmitter<TrustHost>>(
+    fn open_view<V: Render + Focusable + EventEmitter<TrustHost> + EventEmitter<Connected>>(
         &mut self,
         view: Entity<V>,
         title: SharedString,
@@ -716,6 +731,7 @@ impl Pudu {
         cx: &mut Context<Self>,
     ) {
         let trust = cx.subscribe_in(&view, window, Self::trust);
+        let ok = cx.subscribe_in(&view, window, Self::connected);
         let tab = Tab {
             vault: PathBuf::new(),
             title,
@@ -725,11 +741,12 @@ impl Pudu {
             terminal: None,
             route: None,
             profile,
+            draft: None,
             env: Env::None,
             opened: Instant::now(),
             forwards: Vec::new(),
             stats: Default::default(),
-            _trust: Some(trust),
+            _trust: Some(Subscription::join(trust, ok)),
         };
         self.push_tab(tab, window, cx);
     }
@@ -750,6 +767,9 @@ impl Pudu {
             data.known_hosts
                 .insert(event.host.clone(), event.key.clone())
         });
+        if let Some(draft) = tab.draft {
+            return self.connect_draft(draft, window, cx);
+        }
         match (tab.profile, tab.route) {
             (Some(id), _) => self.connect(id, window, cx),
             // Conexión rápida: no hay perfil del que volver a partir.
@@ -762,11 +782,75 @@ impl Pudu {
         }
     }
 
+    /// La pestaña conectó: si venía del formulario, ahora sí se guarda el host.
+    fn connected<V: 'static>(
+        &mut self,
+        view: &Entity<V>,
+        _: &Connected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|t| t.id() == view.entity_id()) else {
+            return;
+        };
+        let Some(draft) = self.tabs[index].draft.take() else {
+            return;
+        };
+        let path = &self.tabs[index].vault;
+        let Some(vault) = self.vaults.iter().position(|v| &v.path == path) else {
+            return;
+        };
+        // `edit` actúa sobre el vault activo, que puede haber cambiado.
+        let current = std::mem::replace(&mut self.current, vault);
+        self.tabs[index].profile = self.edit(|data| draft.apply(data));
+        self.current = current;
+        self.reset_host_form(window, cx);
+        cx.notify();
+    }
+
+    fn connect_draft(&mut self, draft: hosts::Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.current_vault() else {
+            return;
+        };
+        let mut data = vault.data.clone();
+        let id = draft.apply(&mut data);
+        // Una web se abre fuera: no hay forma de saber si respondió.
+        if draft.is_web() {
+            self.edit(|data| draft.apply(data));
+            self.reset_host_form(window, cx);
+            self.panel = Panel::Hosts;
+            if let Some(url) = data.profile(id).map(|p| p.host.clone()) {
+                cx.open_url(&url);
+            }
+            return cx.notify();
+        }
+        let tabs = self.tabs.len();
+        self.open_host(&data, id, None, window, cx);
+        if self.tabs.len() > tabs
+            && let Some(tab) = self.tabs.last_mut()
+        {
+            tab.env = data.profile(id).map_or(Env::None, |p| data.env_of(p));
+            tab.draft = Some(draft);
+        }
+    }
+
     fn connect(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vault) = self.current_vault() else {
             return;
         };
-        let data = &vault.data;
+        let data = vault.data.clone();
+        self.open_host(&data, id, Some(id), window, cx);
+    }
+
+    /// Abre la pestaña del host `id` de `data`; `saved` es su id si ya está en el vault.
+    fn open_host(
+        &mut self,
+        data: &Data,
+        id: Id,
+        saved: Option<Id>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = data.profile(id) else {
             return;
         };
@@ -791,9 +875,7 @@ impl Pudu {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         match protocol {
-            Protocol::Ssh => {
-                self.open_terminal(Some((title, Arc::new(route))), Some(id), window, cx)
-            }
+            Protocol::Ssh => self.open_terminal(Some((title, Arc::new(route))), saved, window, cx),
             Protocol::Web => {}
             Protocol::Ftp | Protocol::WebDav => {
                 let store = file_server(protocol, address.clone(), target, &known);
@@ -813,12 +895,12 @@ impl Pudu {
                 } else {
                     title
                 };
-                self.open_view(view, title, IconName::Folder, Some(id), window, cx);
+                self.open_view(view, title, IconName::Folder, saved, window, cx);
             }
             Protocol::Database => {
                 let view =
                     cx.new(|cx| DatabaseView::new(address, route, password, known, window, cx));
-                self.open_view(view, title, IconName::Database, Some(id), window, cx);
+                self.open_view(view, title, IconName::Database, saved, window, cx);
             }
             Protocol::Vnc | Protocol::Rdp => {
                 let to = Destination {
@@ -829,7 +911,7 @@ impl Pudu {
                     size_file: self.dir.as_ref().map(|d| d.join("rdp-size")),
                 };
                 let view = cx.new(|cx| DesktopView::new(to, cx));
-                self.open_view(view, title, IconName::Monitor, Some(id), window, cx);
+                self.open_view(view, title, IconName::Monitor, saved, window, cx);
             }
         }
         self.edit(|data| {
@@ -882,6 +964,7 @@ impl Pudu {
             terminal: None,
             route: None,
             profile: None,
+            draft: None,
             env: Env::None,
             opened: Instant::now(),
             forwards: Vec::new(),

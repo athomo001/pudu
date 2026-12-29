@@ -84,6 +84,9 @@ impl Dimensions for Size {
     }
 }
 
+/// La conexión funcionó.
+pub struct Connected;
+
 /// El usuario aceptó la huella de un host nuevo.
 pub struct TrustHost {
     pub host: String,
@@ -106,6 +109,7 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<TrustHost> for TerminalView {}
+impl EventEmitter<Connected> for TerminalView {}
 
 /// Host o certificado desconocido: nombre, clave a guardar y huella a mostrar.
 pub type Unknown = (String, String, String);
@@ -278,6 +282,9 @@ impl TerminalView {
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::Term(Event::Wakeup) => {
+                if !self.connected {
+                    cx.emit(Connected);
+                }
                 self.connected = true;
                 if self.status.as_deref() == Some("Conectando…") {
                     self.status = None;

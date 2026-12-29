@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 mod docker;
 mod processes;
 
-use crate::terminal::{RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
+use crate::terminal::{Connected, RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
 
 #[derive(Clone)]
 pub enum Source {
@@ -107,6 +107,7 @@ pub struct Live {
 }
 
 impl EventEmitter<TrustHost> for Live {}
+impl EventEmitter<Connected> for Live {}
 impl EventEmitter<Insert> for Live {}
 
 /// Como `on_runtime`, conservando el motivo para poder pedir confirmación de la huella.
@@ -446,7 +447,10 @@ impl Live {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok((path, entries)) => (this.path, this.entries) = (path, entries),
+                    Ok((path, entries)) => {
+                        (this.path, this.entries) = (path, entries);
+                        cx.emit(Connected);
+                    }
                     Err(error) => match unknown_of(&error) {
                         Some(unknown) => this.unknown = Some(unknown),
                         None => this.message = Some(error.to_string()),
