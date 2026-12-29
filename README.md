@@ -74,7 +74,7 @@ Pudu busca solo las versiones nuevas en Releases, las descarga, comprueba su hue
 2. **Nuevo host**, o importa los que ya tienes.
 3. Doble clic o «Conectar». Para algo puntual, la conexión rápida admite `usuario@host`, `rdp://usuario@host` y `vnc://host`.
 
-**Terminal:** al seleccionar texto se copia al soltar el ratón. Copiar `Ctrl+Shift+C`, pegar `Ctrl+Shift+V` o `Shift+Insert`.
+**Terminal:** al seleccionar texto se copia al soltar el ratón. Copiar `Ctrl+Shift+C`, pegar con clic derecho, `Ctrl+V`, `Ctrl+Shift+V` o `Shift+Insert`.
 
 **Portapapeles en RDP y VNC:** lo que copias aquí llega al remoto cuando usas su pestaña, y lo que copias allá llega a tu equipo. Solo texto. Ten presente que el equipo remoto puede leerlo.
 

@@ -1,6 +1,7 @@
 //! Pantallas de la ventana principal.
 
-use std::time::Instant;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -628,6 +629,204 @@ impl Pudu {
             )
     }
 
+    /// Miniatura de un grupo con varias máquinas; al abrirlo se ven.
+    fn folder(&self, name: &str, members: &[&Profile], cx: &mut Context<Self>) -> AnyElement {
+        let key = name.to_lowercase();
+        let accent = cx.theme().primary;
+        let minis = members.iter().take(4).map(|p| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded_full()
+                .bg(workspace::distro(&p.os).map_or_else(|| tint(&p.name), |d| rgb(d.2)))
+                .text_color(rgb(0xffffff))
+                .text_xs()
+                .child(p.name.chars().take(2).collect::<String>().to_uppercase())
+        });
+        let open = |key: String| {
+            move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.open_group = Some(key.clone());
+                cx.notify();
+            }
+        };
+        div()
+            .id(SharedString::from(format!("folder-{key}")))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w(px(168.))
+            .px_3()
+            .py_2()
+            .rounded(px(18.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .cursor_pointer()
+            .hover(|d| d.border_color(accent).shadow_md())
+            .on_click(cx.listener(open(key.clone())))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_1()
+                    .w(px(72.))
+                    .pt_2()
+                    .children(minis),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.to_string()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{} hosts", members.len())),
+            )
+            .child(
+                Button::new(SharedString::from(format!("open-{key}")))
+                    .outline()
+                    .small()
+                    .w_full()
+                    .label("Abrir")
+                    .on_click(cx.listener(open(key))),
+            )
+            .into_any_element()
+    }
+
+    /// La carpeta abierta, al centro; un clic fuera la cierra.
+    fn folder_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let key = self.open_group.clone()?;
+        if !matches!(self.panel, Panel::Hosts) || self.flat_hosts {
+            return None;
+        }
+        let data = &self.current_vault()?.data;
+        let name = data.group_named(&key)?.name.clone();
+        let mut members: Vec<&Profile> = data
+            .profiles
+            .iter()
+            .filter(|p| {
+                data.groups
+                    .iter()
+                    .any(|g| Some(g.id) == p.group && g.name.to_lowercase() == key)
+            })
+            .collect();
+        if members.len() < 2 {
+            return None;
+        }
+        members.sort_by_key(|p| p.name.to_lowercase());
+        // Ancho justo para las fichas, hasta cuatro por fila.
+        let columns = members.len().min(4) as f32;
+        let width = columns * 168. + (columns - 1.) * 12. + 42.;
+        let tiles: Vec<_> = members
+            .into_iter()
+            .map(|p| self.tile(data, p, cx).into_any_element())
+            .collect();
+        let close = Button::new("close-folder")
+            .ghost()
+            .small()
+            .icon(IconName::X)
+            .tooltip("Cerrar grupo")
+            .accessibility_label("Cerrar grupo")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_group = None;
+                cx.notify();
+            }));
+        let panel = div()
+            .id("folder-panel")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(px(width))
+            .max_w_full()
+            .max_h_full()
+            .p_5()
+            .rounded(px(22.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg()
+            // Los clics dentro no llegan al fondo.
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(close),
+            )
+            .child(
+                div()
+                    .id("folder-hosts")
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_3()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(tiles),
+            );
+        let animation = || Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint());
+        Some(
+            div()
+                .id("folder-modal")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .bg(rgba(0x000000a0))
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_group = None;
+                    cx.notify();
+                }))
+                // Sube mientras aparece.
+                .child(panel.with_animation(
+                    SharedString::from(format!("panel-{key}")),
+                    animation(),
+                    |d, t| d.relative().top(px(48. * (1. - t))),
+                ))
+                .with_animation(
+                    SharedString::from(format!("fade-{key}")),
+                    animation(),
+                    |d, t| d.opacity(t),
+                ),
+        )
+    }
+
+    fn set_flat_hosts(&mut self, flat: bool, cx: &mut Context<Self>) {
+        self.flat_hosts = flat;
+        self.open_group = None;
+        if let Some(dir) = &self.dir {
+            let marker = dir.join("flat-hosts");
+            let saved = match flat {
+                true => std::fs::write(&marker, ""),
+                false => match std::fs::remove_file(&marker) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    done => done,
+                },
+            };
+            if let Err(e) = saved {
+                self.message = Some(format!("No se guardó la vista: {e}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn hosts(&self, data: &Data, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let quick = div()
@@ -654,10 +853,12 @@ impl Pudu {
                     .on_click(cx.listener(|this, _, window, cx| this.quick_connect(window, cx))),
             );
         let search = Self::value(&self.inputs.search, cx).to_lowercase();
+        // El nombre del primer grupo igual salvo mayúsculas: así se juntan.
         let group_name = |profile: &Profile| {
             data.groups
                 .iter()
                 .find(|g| Some(g.id) == profile.group)
+                .and_then(|g| data.group_named(&g.name))
                 .map(|g| g.name.clone())
         };
         let mut shown: Vec<(u8, String, &Profile)> = data
@@ -682,7 +883,25 @@ impl Pudu {
                 })
             })
             .collect();
-        shown.sort_by_key(|(rank, section, p)| (*rank, section.clone(), p.name.to_lowercase()));
+        shown.sort_by_key(|(rank, section, p)| {
+            (*rank, section.to_lowercase(), p.name.to_lowercase())
+        });
+        // Buscando se ven los hosts sueltos, sin carpetas.
+        let folders = !self.flat_hosts && search.is_empty();
+        let mut groups: BTreeMap<String, (String, Vec<&Profile>)> = BTreeMap::new();
+        if folders {
+            let mut all: Vec<&Profile> = data.profiles.iter().collect();
+            all.sort_by_key(|p| p.name.to_lowercase());
+            for p in all {
+                if let Some(name) = group_name(p) {
+                    let entry = groups.entry(name.to_lowercase());
+                    entry.or_insert((name, Vec::new())).1.push(p);
+                }
+            }
+        }
+        if folders {
+            shown.retain(|(rank, ..)| *rank != 1);
+        }
         let mut sections: Vec<(String, Vec<AnyElement>)> = Vec::new();
         for (_, section, profile) in &shown {
             if sections.last().is_none_or(|(name, _)| name != section) {
@@ -693,6 +912,35 @@ impl Pudu {
                 tiles.push(tile);
             }
         }
+        if folders {
+            let tiles: Vec<AnyElement> = groups
+                .values()
+                .filter_map(|(name, members)| match members.as_slice() {
+                    // Un favorito solo ya está arriba.
+                    [only] => {
+                        (!only.favorite).then(|| self.tile(data, only, cx).into_any_element())
+                    }
+                    _ => Some(self.folder(name, members, cx)),
+                })
+                .collect();
+            if !tiles.is_empty() {
+                let at = usize::from(shown.first().is_some_and(|(rank, ..)| *rank == 0));
+                sections.insert(at, ("Grupos".to_string(), tiles));
+            }
+        }
+        let views = [(false, "Carpetas"), (true, "Secciones")].map(|(flat, label)| {
+            Button::new(label)
+                .small()
+                .label(label)
+                .map(|b| {
+                    if flat == self.flat_hosts {
+                        b.primary()
+                    } else {
+                        b.outline()
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.set_flat_hosts(flat, cx)))
+        });
         let list = sections.into_iter().map(|(name, tiles)| {
             div()
                 .flex()
@@ -733,6 +981,7 @@ impl Pudu {
                     .child(title(data.name.clone()))
                     .child(div().text_sm().text_color(muted).child(count))
                     .child(div().flex_1())
+                    .child(div().flex().gap_1().children(views))
                     .child(div().w(px(340.)).child(Input::new(&self.inputs.search))),
             )
             .child(quick)
@@ -956,7 +1205,29 @@ impl Pudu {
                 .child(Input::new(&i.identity))
                 .child(Input::new(&i.jump)),
         };
-        form.child(Input::new(&i.group)).child(env_picker(
+        let typed = Self::value(&i.group, cx).trim().to_lowercase();
+        let existing: BTreeMap<String, String> = self
+            .current_vault()
+            .into_iter()
+            .flat_map(|v| v.data.groups.iter().rev())
+            .map(|g| (g.name.to_lowercase(), g.name.clone()))
+            .collect();
+        let chips = existing.into_iter().map(|(key, name)| {
+            let selected = key == typed;
+            Button::new(SharedString::from(format!("pick-group-{key}")))
+                .small()
+                .label(name.clone())
+                .map(|b| if selected { b.primary() } else { b.outline() })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let value = if selected { "" } else { name.as_str() };
+                    this.set(&this.inputs.group.clone(), value, window, cx);
+                    cx.notify();
+                }))
+        });
+        let form = form
+            .child(Input::new(&i.group))
+            .child(div().flex().flex_wrap().gap_1().children(chips));
+        form.child(env_picker(
             "host-env",
             self.host_env,
             |this, env| this.host_env = env,
@@ -1331,7 +1602,16 @@ impl Render for Pudu {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             // Actividad del usuario para el bloqueo por inactividad; la salida de terminal no cuenta.
-            .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.last_activity = Instant::now();
+                if event.keystroke.key == "escape"
+                    && matches!(this.panel, Panel::Hosts)
+                    && this.open_group.take().is_some()
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
             .child(title_bar)
             .children(self.update_bar(cx))
@@ -1340,8 +1620,10 @@ impl Render for Pudu {
                     .flex()
                     .flex_1()
                     .overflow_hidden()
+                    .relative()
                     .child(self.sidebar(cx))
-                    .child(center),
+                    .child(center)
+                    .children(self.folder_modal(cx)),
             )
             .children(status)
             .children(self.splash(cx))

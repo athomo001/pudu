@@ -391,14 +391,14 @@ impl TerminalView {
         } else {
             mods.control && mods.shift
         };
+        // Fuera de macOS también Ctrl+V pega; sin Alt, para no pisar AltGr.
+        let ctrl_v = !cfg!(target_os = "macos") && mods.control && !mods.alt;
         if shortcut && key.key == "c" {
             if let Some(text) = self.term.lock().selection_to_string() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
-        } else if (shortcut && key.key == "v") || (mods.shift && key.key == "insert") {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.paste_text(&text, cx);
-            }
+        } else if ((shortcut || ctrl_v) && key.key == "v") || (mods.shift && key.key == "insert") {
+            self.paste_clipboard(cx);
         } else {
             let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
             let mods = Mods {
@@ -412,6 +412,12 @@ impl TerminalView {
             self.type_text(bytes, cx);
         }
         cx.stop_propagation();
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(&text, cx);
+        }
     }
 
     fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -826,6 +832,13 @@ impl Render for TerminalView {
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.paste_clipboard(cx);
+                        }),
+                    )
                     .on_mouse_move(cx.listener(Self::mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))

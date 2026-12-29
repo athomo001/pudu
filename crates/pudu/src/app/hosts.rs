@@ -191,6 +191,7 @@ impl Pudu {
 
     pub(super) fn edit_host(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_host_form(window, cx);
+        self.open_group = None;
         let Some(data) = self.current_vault().map(|v| &v.data) else {
             return;
         };
@@ -276,7 +277,7 @@ impl Pudu {
             &joined
         };
         let data = &self.current_vault()?.data;
-        let group = match data.groups.iter().find(|g| g.name == group) {
+        let group = match data.group_named(group) {
             Some(found) => Some(found.id),
             None if group.is_empty() => None,
             None => {
@@ -447,7 +448,7 @@ impl Pudu {
         };
         let env = self.group_env;
         self.edit(|data| {
-            let existing = data.groups.iter().find(|g| g.name == name).map(|g| g.id);
+            let existing = data.group_named(&name).map(|g| g.id);
             let group = Group {
                 id: existing.unwrap_or_else(|| data.new_id()),
                 name,

@@ -139,6 +139,10 @@ pub struct Pudu {
     /// El formulario tiene datos de una conexión que aún no se guardó.
     keep_form: bool,
     group_env: Env,
+    /// Hosts en secciones por grupo en vez de carpetas.
+    flat_hosts: bool,
+    /// Carpeta abierta: nombre del grupo en minúsculas.
+    open_group: Option<String>,
     tunnels: tunnels::Tunnels,
     /// Ausente si no hay carpeta de datos donde recordar el estado.
     sponsor: Option<Sponsor>,
@@ -277,6 +281,8 @@ impl Pudu {
             advanced: false,
             keep_form: false,
             group_env: Env::None,
+            flat_hosts: false,
+            open_group: None,
             tunnels: Default::default(),
             sponsor: None,
             last_activity: Instant::now(),
@@ -298,6 +304,10 @@ impl Pudu {
             .dir
             .as_ref()
             .is_none_or(|d| !d.join("auto-ports-off").exists());
+        app.flat_hosts = app
+            .dir
+            .as_ref()
+            .is_some_and(|d| d.join("flat-hosts").exists());
         app.sponsor = app.dir.as_ref().and_then(|d| Sponsor::load(d).ok());
         let appearance = app.load_appearance();
         brand::apply_theme(appearance, window, cx);
@@ -835,6 +845,7 @@ impl Pudu {
     }
 
     fn connect(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_group = None;
         let Some(vault) = self.current_vault() else {
             return;
         };

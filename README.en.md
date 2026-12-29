@@ -74,7 +74,7 @@ Pudu looks for new versions in Releases, downloads them, checks their SHA-256 an
 2. Add a host ("Nuevo host") or import the ones you already have.
 3. Double-click or connect. For one-off sessions, quick connect accepts `user@host`, `rdp://user@host` and `vnc://host`.
 
-**Terminal:** selected text is copied when you release the mouse. Copy `Ctrl+Shift+C`, paste `Ctrl+Shift+V` or `Shift+Insert`.
+**Terminal:** selected text is copied when you release the mouse. Copy `Ctrl+Shift+C`, paste with right-click, `Ctrl+V`, `Ctrl+Shift+V` or `Shift+Insert`.
 
 **RDP and VNC clipboard:** what you copy here reaches the remote when you use its tab, and what you copy there reaches your computer. Text only. Keep in mind that the remote machine can read it.
 

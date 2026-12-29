@@ -280,6 +280,12 @@ impl Data {
         }
     }
 
+    /// Sin distinguir mayúsculas: «CDC» y «cdc» son el mismo grupo.
+    pub fn group_named(&self, name: &str) -> Option<&Group> {
+        let name = name.to_lowercase();
+        self.groups.iter().find(|g| g.name.to_lowercase() == name)
+    }
+
     pub fn remove_group(&mut self, id: Id) {
         self.groups.retain(|g| g.id != id);
         for profile in self.profiles.iter_mut().filter(|p| p.group == Some(id)) {
@@ -481,6 +487,9 @@ mod tests {
         assert!(data.tunnels.is_empty());
         assert_eq!(data.profiles[0].jump, None);
         assert_eq!(data.secrets.len(), 1);
+        let name = data.groups[0].name.clone();
+        assert!(data.group_named(&name.to_uppercase()).is_some());
+        assert!(data.group_named(&name.to_lowercase()).is_some());
         data.remove_group(2);
         assert_eq!(data.profiles[0].group, None);
     }
