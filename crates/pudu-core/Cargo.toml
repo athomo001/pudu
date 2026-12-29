@@ -24,7 +24,7 @@ percent-encoding = "2.3.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots", "stream"] }
 roxmltree = "0.21.3"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
-russh = { version = "0.67.1", default-features = false, features = ["ring", "rsa", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring", "rsa", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp", "kex-sntrup", "kex-dh", "hash-sha1", "cipher-aes-cbc", "cipher-3des", "dsa", "key-ecdsa", "key-encryption"] }
 russh-sftp = "4.0.0"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"

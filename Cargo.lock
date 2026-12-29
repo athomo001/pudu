@@ -1913,6 +1913,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
+name = "dsa"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "der 0.8.3",
+ "digest 0.11.3",
+ "rfc6979",
+ "sha2 0.11.3",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4514,7 +4531,7 @@ dependencies = [
  "ironrdp-error",
  "ironrdp-str",
  "md-5 0.10.6",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-derive 0.5.1",
  "num-integer",
  "num-traits",
@@ -5497,7 +5514,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "getrandom 0.3.4",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "regex",
  "saturating",
@@ -5681,7 +5698,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-complex",
  "num-integer",
  "num-iter",
@@ -5697,6 +5714,18 @@ checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
 dependencies = [
  "num-integer",
  "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
+dependencies = [
+ "num-integer",
+ "num-traits",
+ "rand 0.10.5",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -5778,7 +5807,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
 ]
@@ -7226,6 +7255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_chacha"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "436542124ba846055e06bed3f40c2705a86c310daa8bb89c8304ff34f0e4a69c"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "rand_core"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7682,6 +7721,7 @@ dependencies = [
  "data-encoding",
  "delegate",
  "der 0.8.3",
+ "des",
  "digest 0.11.3",
  "ecdsa",
  "ed25519-dalek",
@@ -7700,6 +7740,7 @@ dependencies = [
  "md5 0.8.1",
  "ml-kem",
  "module-lattice",
+ "num-bigint 0.5.1",
  "p256",
  "p384",
  "p521",
@@ -7718,9 +7759,11 @@ dependencies = [
  "salsa20",
  "scrypt",
  "sec1",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "sha3",
  "signature",
+ "sntrup-kem",
  "spki 0.8.1",
  "ssh-encoding",
  "ssh-key",
@@ -8535,6 +8578,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sntrup-kem"
+version = "0.1.0-rc.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86b48594a12d974c3918201c617b839e60a0a493fbc19a137047972b3fca5ff0"
+dependencies = [
+ "ctutils",
+ "hex",
+ "rand 0.10.5",
+ "rand_chacha 0.10.1",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "zeroize",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8655,6 +8713,7 @@ dependencies = [
  "bcrypt-pbkdf",
  "ctutils",
  "curve25519-dalek",
+ "dsa",
  "ed25519-dalek",
  "hex",
  "hmac 0.13.0",
@@ -9797,7 +9856,7 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "md-5 0.10.6",
- "num-bigint",
+ "num-bigint 0.4.8",
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",

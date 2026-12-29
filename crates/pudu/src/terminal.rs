@@ -830,6 +830,7 @@ impl Render for TerminalView {
                     .overflow_hidden()
                     .p_2()
                     .track_focus(&self.focus)
+                    .key_context("Terminal")
                     .on_key_down(cx.listener(Self::on_key))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_down(

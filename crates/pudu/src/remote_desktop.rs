@@ -499,6 +499,7 @@ impl Render for DesktopView {
             .flex_1()
             .overflow_hidden()
             .track_focus(&self.focus)
+            .key_context("RemoteDesktop")
             .on_key_down(cx.listener(Self::on_key))
             .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {

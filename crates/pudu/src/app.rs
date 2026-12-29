@@ -340,6 +340,7 @@ impl Pudu {
         Appearance {
             dark: mode != Some("light"),
             system: mode == Some("system"),
+            dim: mode == Some("dim"),
             accent: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
     }
@@ -353,6 +354,7 @@ impl Pudu {
         brand::apply_theme(appearance, window, cx);
         let mode = match (appearance.system, appearance.dark) {
             (true, _) => "system",
+            _ if appearance.dim => "dim",
             (false, true) => "dark",
             (false, false) => "light",
         };

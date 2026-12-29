@@ -98,7 +98,7 @@ pub(super) fn distro(os: &str) -> Option<(&'static str, &'static str, u32, Optio
         "esxi" => ("VMware ESXi", "Es", 0x4a5a66, Some("distros/vmware.svg")),
         "windows" => ("Windows", "Wi", 0x0067b8, None),
         "linux" => ("Linux", "Li", 0x4a4a4a, Some("distros/linux.svg")),
-        "qradar" => ("IBM QRadar", "QR", 0x0f62fe, None),
+        "qradar" => ("IBM QRadar", "QR", 0x0f62fe, Some("distros/ibm.svg")),
         "zabbix" => ("Zabbix", "Zb", 0xd40000, None),
         "wazuh" => ("Wazuh", "Wz", 0x00608f, None),
         "splunk" => ("Splunk", "Sp", 0x2f6b2f, Some("distros/splunk.svg")),

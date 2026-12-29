@@ -19,6 +19,15 @@ fn main() {
         .with_assets(brand::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
+            // Tab y Shift+Tab van a la sesión remota, no al salto de foco de Root.
+            cx.bind_keys(
+                ["Terminal", "RemoteDesktop"]
+                    .into_iter()
+                    .flat_map(|context| {
+                        ["tab", "shift-tab"]
+                            .map(|key| KeyBinding::new(key, NoAction {}, Some(context)))
+                    }),
+            );
             let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

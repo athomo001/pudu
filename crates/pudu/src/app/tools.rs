@@ -357,29 +357,34 @@ impl Pudu {
 
     pub(super) fn themes(&self, cx: &mut Context<Self>) -> Div {
         let current = *cx.global::<Appearance>();
-        let mode = |label: &'static str, dark: bool, system: bool, cx: &mut Context<Self>| {
-            Button::new(label)
-                .small()
-                .label(label)
-                .map(|b| {
-                    if current.system == system && (system || current.dark == dark) {
-                        b.primary()
-                    } else {
-                        b.outline()
-                    }
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let chosen = Appearance {
-                        dark,
-                        system,
-                        ..current
-                    };
-                    this.set_appearance(chosen, window, cx)
-                }))
-        };
-        let dark = mode("Oscuro", true, false, cx);
-        let light = mode("Claro", false, false, cx);
-        let system = mode("Sistema", current.dark, true, cx);
+        let mode =
+            |label: &'static str, dark: bool, dim: bool, system: bool, cx: &mut Context<Self>| {
+                Button::new(label)
+                    .small()
+                    .label(label)
+                    .map(|b| {
+                        if current.system == system
+                            && (system || (current.dark, current.dim) == (dark, dim))
+                        {
+                            b.primary()
+                        } else {
+                            b.outline()
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let chosen = Appearance {
+                            dark,
+                            dim,
+                            system,
+                            ..current
+                        };
+                        this.set_appearance(chosen, window, cx)
+                    }))
+            };
+        let dark = mode("Oscuro", true, false, false, cx);
+        let dim = mode("Intermedio", true, true, false, cx);
+        let light = mode("Claro", false, false, false, cx);
+        let system = mode("Sistema", current.dark, false, true, cx);
         let swatches = ACCENTS.iter().enumerate().map(|(index, (name, color, _))| {
             div()
                 .id(("accent", index))
@@ -413,7 +418,15 @@ impl Pudu {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(div().flex().gap_2().child(dark).child(light).child(system))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(dark)
+                    .child(dim)
+                    .child(light)
+                    .child(system),
+            )
             .child(
                 div()
                     .pt_2()

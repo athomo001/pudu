@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use russh::keys::{
-    PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key, load_secret_key,
+    Algorithm, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key, load_secret_key,
 };
-use russh::{ChannelMsg, Disconnect, client};
+use russh::{ChannelMsg, Disconnect, Preferred, cipher, client, kex, mac};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
@@ -502,6 +502,35 @@ fn expand_home(path: &str) -> std::path::PathBuf {
 /// Cadena de conexiones SSH autenticadas; cada una viaja dentro de la anterior.
 pub(crate) struct Hops(Vec<client::Handle<Verifier>>, Banner);
 
+/// Todo lo que russh sabe hablar: primero lo de siempre, al final lo débil (SHA-1, CBC, 3DES).
+/// Solo se llega a lo débil si el servidor no ofrece nada mejor. `none` nunca se ofrece.
+fn algorithms() -> Preferred {
+    fn extend<T: Clone + AsRef<str>>(defaults: &[T], all: &[&T]) -> Vec<T> {
+        let mut rest: Vec<T> = all
+            .iter()
+            .map(|&name| name.clone())
+            .filter(|name| !["none", "clear"].contains(&name.as_ref()))
+            .filter(|name| defaults.iter().all(|d| d.as_ref() != name.as_ref()))
+            .collect();
+        rest.sort_by_key(|name| {
+            let name = name.as_ref();
+            (
+                name.contains("3des"),
+                name.contains("group1-"),
+                name.contains("sha1"),
+                name.ends_with("cbc"),
+            )
+        });
+        [defaults, &rest].concat()
+    }
+    let mut preferred = Preferred::DEFAULT;
+    preferred.kex = extend(&preferred.kex, kex::ALL_KEX_ALGORITHMS).into();
+    preferred.cipher = extend(&preferred.cipher, cipher::ALL_CIPHERS).into();
+    preferred.mac = extend(&preferred.mac, mac::ALL_MAC_ALGORITHMS).into();
+    preferred.key.to_mut().push(Algorithm::Dsa);
+    preferred
+}
+
 impl Hops {
     pub(crate) async fn connect(
         route: &[Target],
@@ -521,6 +550,9 @@ impl Hops {
         config.keepalive_interval = Some(Duration::from_secs(15));
         // Sin esto, cada paso de la conexión y cada tecla pueden esperar al siguiente paquete.
         config.nodelay = true;
+        config.preferred = algorithms();
+        // Equipos antiguos no llegan a los 3072 bits que se piden por defecto.
+        config.gex = client::GexParams::new(2048, 8192, 8192)?;
         let config = Arc::new(config);
         let mut handles: Vec<client::Handle<Verifier>> = Vec::new();
         let banner = Banner::default();
@@ -693,5 +725,20 @@ impl Session {
             let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
         }
         Ok(result?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn offers_legacy_algorithms_last_and_never_none() {
+        let p = super::algorithms();
+        let kex: Vec<&str> = p.kex.iter().map(AsRef::as_ref).collect();
+        let cipher: Vec<&str> = p.cipher.iter().map(AsRef::as_ref).collect();
+        assert_eq!(kex[0], "mlkem768x25519-sha256");
+        assert!(kex.contains(&"diffie-hellman-group1-sha1"));
+        assert_eq!(cipher.last(), Some(&"3des-cbc"));
+        assert!(!kex.contains(&"none") && !cipher.contains(&"none") && !cipher.contains(&"clear"));
+        assert!(p.mac.iter().all(|m| m.as_ref() != "none"));
     }
 }

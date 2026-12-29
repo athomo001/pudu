@@ -130,6 +130,8 @@ const LIGHT_ACCENTS: [u32; ACCENTS.len()] = [0xa4551f, 0x0f766e, 0x1d4ed8, 0x6d2
 #[derive(Clone, Copy)]
 pub struct Appearance {
     pub dark: bool,
+    /// Gris intermedio; solo con `dark`.
+    pub dim: bool,
     /// Seguir el claro u oscuro del sistema operativo.
     pub system: bool,
     pub accent: usize,
@@ -161,7 +163,19 @@ pub fn apply_theme(mut appearance: Appearance, window: &mut Window, cx: &mut App
     Theme::update(cx, |theme| {
         let color = |hex: u32| -> Hsla { rgb(hex).into() };
         let c = &mut theme.colors;
-        if appearance.dark {
+        if appearance.dim {
+            c.background = color(0x37322f);
+            c.foreground = color(0xf2ede7);
+            c.muted_foreground = color(0xbdb5ad);
+            c.popover = color(0x403a36);
+            c.secondary = color(0x4a433e);
+            c.secondary_hover = color(0x544c46);
+            c.sidebar = color(0x312d2a);
+            c.title_bar = color(0x2b2725);
+            c.title_bar_border = color(0x4d4640);
+            c.border = color(0x544c46);
+            c.input = color(0x625950);
+        } else if appearance.dark {
             c.background = color(0x171412);
             c.foreground = color(0xece6df);
             c.muted_foreground = color(0x9c9188);
@@ -243,7 +257,7 @@ macro_rules! logo {
 }
 
 /// Logotipos de Simple Icons (archivos CC0; las marcas son de sus dueños).
-const LOGOS: [(&str, &[u8]); 55] = [
+const LOGOS: [(&str, &[u8]); 56] = [
     logo!("almalinux"),
     logo!("alpinelinux"),
     logo!("apple"),
@@ -265,6 +279,7 @@ const LOGOS: [(&str, &[u8]); 55] = [
     logo!("graylog"),
     logo!("hp"),
     logo!("huawei"),
+    logo!("ibm"),
     logo!("junipernetworks"),
     logo!("k3s"),
     logo!("kalilinux"),
