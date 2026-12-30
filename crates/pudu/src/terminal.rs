@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -48,7 +49,29 @@ enum Update {
         key: String,
         fingerprint: String,
     },
-    Closed(Option<String>),
+    /// Motivo y si vale la pena reintentar solo.
+    Closed(Option<String>, bool),
+}
+
+/// Intentos automáticos antes de dejar el botón «Reintentar».
+pub const RETRIES: u8 = 5;
+
+pub fn retry_later<V: 'static>(
+    cx: &mut Context<V>,
+    again: impl FnOnce(&mut V, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_secs(5)).await;
+        // Falla solo si la pestaña ya se cerró.
+        let _ = this.update(cx, again);
+    })
+}
+
+#[derive(Clone)]
+struct Dial {
+    route: Arc<Vec<Target>>,
+    known: Vec<(String, String)>,
+    tmux: Option<String>,
 }
 
 #[derive(Clone)]
@@ -105,6 +128,13 @@ pub struct TerminalView {
     unknown: Option<(String, String, String)>,
     pub title: SharedString,
     connected: bool,
+    /// Cómo volver a conectar; `None` en la terminal local.
+    dial: Option<Dial>,
+    /// `None` hasta saber si el host responde.
+    online: Option<bool>,
+    attempt: u8,
+    retry: Option<Task<()>>,
+    proxy: Proxy,
     _updates: Task<()>,
 }
 
@@ -196,6 +226,11 @@ impl TerminalView {
             unknown: None,
             title,
             connected: false,
+            dial: None,
+            online: None,
+            attempt: 0,
+            retry: None,
+            proxy: proxy.clone(),
             _updates: updates,
         };
         (view, proxy)
@@ -232,14 +267,73 @@ impl TerminalView {
         tmux: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (mut view, proxy) = Self::new(title, cx);
+        let (mut view, _) = Self::new(title, cx);
+        view.dial = Some(Dial { route, known, tmux });
+        view.connect(cx);
+        view
+    }
+
+    /// Estado del host para la pestaña; `None` en la local o mientras no se sabe.
+    pub fn online(&self) -> Option<bool> {
+        self.dial.as_ref().and(self.online)
+    }
+
+    /// La pantalla visible como texto reducido, para la vista previa de la pestaña.
+    pub fn thumbnail(&self) -> Div {
+        let mut lines = vec![String::new()];
+        let cols = {
+            let term = self.term.lock();
+            let mut last = None;
+            for item in term.renderable_content().display_iter {
+                if last.is_some_and(|line| line != item.point.line) {
+                    lines.push(String::new());
+                }
+                last = Some(item.point.line);
+                let flags = item.cell.flags;
+                if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let hidden = flags.contains(Flags::HIDDEN) || item.cell.c == '\t';
+                if let Some(text) = lines.last_mut() {
+                    text.push(if hidden { ' ' } else { item.cell.c });
+                }
+            }
+            term.columns()
+        };
+        // Que quepa el ancho completo, sin llegar a ser ilegible.
+        let size = (360. / (cols as f32 * 0.55)).clamp(3., 7.);
+        div()
+            .w(px(360.))
+            .h(px(200.))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .bg(rgb(BACKGROUND))
+            .text_color(rgb(FOREGROUND))
+            .font_family(FONT)
+            .text_size(px(size))
+            .line_height(px(size * 1.25))
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| div().flex_none().whitespace_nowrap().child(line)),
+            )
+    }
+
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(Dial { route, known, tmux }) = self.dial.clone() else {
+            return;
+        };
+        self.retry = None;
         let (send, receive) = mpsc::unbounded_channel();
-        let (cols, rows) = (view.size.0 as u32, view.size.1 as u32);
-        let term = view.term.clone();
+        let (cols, rows) = (self.size.0 as u32, self.size.1 as u32);
+        let term = self.term.clone();
+        let proxy = self.proxy.clone();
         match RUNTIME.as_ref() {
             Ok(runtime) => {
-                view.backend = Backend::Remote(send);
-                view.status = Some("Conectando…".into());
+                self.backend = Backend::Remote(send);
+                self.status = Some("Conectando…".into());
                 runtime.spawn(async move {
                     let find = |host: &str| {
                         known
@@ -248,6 +342,7 @@ impl TerminalView {
                             .map(|(_, k)| k.clone())
                     };
                     let connecting = Session::connect_in(&route, find, cols, rows, tmux.as_deref());
+                    let closed = |e: SshError| Update::Closed(Some(e.to_string()), e.is_network());
                     let update = match connecting.await {
                         Ok(session) => {
                             let _ = proxy.0.send(Update::Term(Event::Wakeup));
@@ -258,7 +353,7 @@ impl TerminalView {
                                     proxy.send_event(Event::Wakeup);
                                 })
                                 .await;
-                            Update::Closed(ended.err().map(|e| e.to_string()))
+                            ended.map_or_else(closed, |()| Update::Closed(None, false))
                         }
                         Err(SshError::UnknownHost {
                             host,
@@ -269,14 +364,14 @@ impl TerminalView {
                             key,
                             fingerprint,
                         },
-                        Err(error) => Update::Closed(Some(error.to_string())),
+                        Err(error) => closed(error),
                     };
                     let _ = proxy.0.send(update);
                 });
             }
-            Err(error) => view.status = Some(format!("No se pudo iniciar la red: {error}")),
+            Err(error) => self.status = Some(format!("No se pudo iniciar la red: {error}")),
         }
-        view
+        cx.notify();
     }
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
@@ -284,11 +379,10 @@ impl TerminalView {
             Update::Term(Event::Wakeup) => {
                 if !self.connected {
                     cx.emit(Connected);
+                    self.status = None;
+                    (self.online, self.attempt) = (Some(true), 0);
                 }
                 self.connected = true;
-                if self.status.as_deref() == Some("Conectando…") {
-                    self.status = None;
-                }
             }
             Update::Term(Event::PtyWrite(text)) => self.write(text.into_bytes()),
             // Windows anuncia la ruta del shell como título: no aporta nada.
@@ -310,9 +404,23 @@ impl TerminalView {
                 self.status = None;
                 self.unknown = Some((host, key, fingerprint));
             }
-            Update::Closed(error) => {
+            Update::Closed(error, again) => {
                 self.backend = Backend::Dead;
-                self.status = Some(error.unwrap_or_else(|| "Sesión cerrada".into()));
+                if self.connected {
+                    // La sesión caída pudo dejar `vim` o el ratón activados.
+                    Processor::<StdSyncHandler>::new().advance(
+                        &mut *self.term.lock(),
+                        b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?2004l\x1b[?1l\x1b[?25h\x1b[0m\r\n",
+                    );
+                }
+                (self.connected, self.online) = (false, Some(false));
+                let mut status = error.unwrap_or_else(|| "Sesión cerrada".into());
+                if again && self.attempt < RETRIES {
+                    self.attempt += 1;
+                    status = format!("{status} · reintentando ({}/{RETRIES})…", self.attempt);
+                    self.retry = Some(retry_later(cx, Self::connect));
+                }
+                self.status = Some(status);
             }
         }
         cx.notify();
@@ -812,6 +920,11 @@ impl Render for TerminalView {
             .as_ref()
             .map(|unknown| trust_notice(unknown, cx));
 
+        let stopped = matches!(self.backend, Backend::Dead)
+            && self.dial.is_some()
+            && self.retry.is_none()
+            && self.unknown.is_none();
+
         div()
             .flex()
             .flex_col()
@@ -824,6 +937,17 @@ impl Render for TerminalView {
                     .clone()
                     .map(|status| div().p_2().bg(rgb(0x2b3a34)).child(status)),
             )
+            .children(stopped.then(|| {
+                div().p_2().child(
+                    gpui_kit::component::button::Button::new("reconnect")
+                        .label("Reintentar")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.attempt = 0;
+                            this.connect(cx);
+                        })),
+                )
+            }))
             .child(
                 div()
                     .flex_1()

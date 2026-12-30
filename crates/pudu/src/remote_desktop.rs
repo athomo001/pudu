@@ -15,7 +15,9 @@ use pudu_core::net;
 use pudu_core::ssh::SshError;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::terminal::{Connected, RUNTIME, TrustHost, Unknown, trust_notice, unknown_of};
+use crate::terminal::{
+    Connected, RETRIES, RUNTIME, TrustHost, Unknown, retry_later, trust_notice, unknown_of,
+};
 
 /// Resoluciones RDP que se ofrecen; «Ajustar» usa además el tamaño de la pestaña.
 const SIZES: [(u16, u16); 5] = [
@@ -58,6 +60,12 @@ pub struct DesktopView {
     exposed: bool,
     /// Último texto que ambos lados ya tienen, para no devolverlo en bucle.
     shared: String,
+    /// `None` hasta saber si el host responde.
+    online: Option<bool>,
+    attempt: u8,
+    retry: Option<Task<()>>,
+    /// La sesión terminó y no queda ningún intento pendiente.
+    stopped: bool,
     _frames: Task<()>,
 }
 
@@ -185,7 +193,7 @@ impl DesktopView {
                 let alive = this.update(cx, |this, cx| {
                     this.refresh(cx);
                     match result {
-                        Ok(Ok(())) => this.status = Some("Sesión cerrada".into()),
+                        Ok(Ok(())) => this.ended("Sesión cerrada".into(), false, cx),
                         Ok(Err(error)) => match unknown_of(&error) {
                             Some(unknown) => {
                                 (this.unknown, this.status) = (Some(unknown), None);
@@ -194,11 +202,15 @@ impl DesktopView {
                                 if let SshError::KeyChanged { host, .. } = &error {
                                     this.changed = Some(host.clone());
                                 }
-                                this.status = Some(error.to_string());
+                                // Con la sesión ya abierta, un fallo suelto es un corte.
+                                let again = error.is_network()
+                                    || (this.online == Some(true)
+                                        && matches!(error, SshError::Command(_)));
+                                this.ended(error.to_string(), again, cx);
                             }
                         },
                         Err(oneshot::error::TryRecvError::Closed) => {
-                            this.status = Some("La conexión se interrumpió".into());
+                            this.ended("La conexión se interrumpió".into(), false, cx);
                         }
                         Err(oneshot::error::TryRecvError::Empty) => return,
                     }
@@ -224,6 +236,10 @@ impl DesktopView {
             changed: None,
             exposed,
             shared: String::new(),
+            online: None,
+            attempt: 0,
+            retry: None,
+            stopped: false,
             _frames: frames,
         }
     }
@@ -237,6 +253,11 @@ impl DesktopView {
             cx.notify();
             return;
         }
+        self.restart(cx);
+        window.focus(&self.focus, cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
         if let Some(image) = self.image.take() {
             cx.drop_image(image, None);
         }
@@ -244,8 +265,38 @@ impl DesktopView {
         let focus = self.focus.clone();
         *self = Self::new(self.to.clone(), cx);
         self.focus = focus;
-        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Estado del host para la pestaña.
+    pub fn online(&self) -> Option<bool> {
+        self.online
+    }
+
+    /// La última imagen recibida, para la vista previa de la pestaña.
+    pub fn thumbnail(&self) -> Option<Img> {
+        self.image.clone().map(|image| {
+            img(ImageSource::Render(image))
+                .w(px(360.))
+                .h(px(200.))
+                .object_fit(ObjectFit::Contain)
+        })
+    }
+
+    fn ended(&mut self, mut status: String, again: bool, cx: &mut Context<Self>) {
+        self.online = Some(false);
+        if again && self.attempt < RETRIES {
+            self.attempt += 1;
+            status = format!("{status} · reintentando ({}/{RETRIES})…", self.attempt);
+            self.retry = Some(retry_later(cx, |this, cx| {
+                let attempt = this.attempt;
+                this.restart(cx);
+                (this.attempt, this.online) = (attempt, Some(false));
+            }));
+        } else {
+            self.stopped = true;
+        }
+        self.status = Some(status);
     }
 
     /// Tamaño de la pestaña, con ancho par como pide RDP.
@@ -306,6 +357,7 @@ impl DesktopView {
             cx.drop_image(old, None);
         }
         self.status = None;
+        (self.online, self.attempt) = (Some(true), 0);
         cx.emit(Connected);
         cx.notify();
     }
@@ -570,6 +622,18 @@ impl Render for DesktopView {
                     .bg(cx.theme().popover)
                     .text_color(cx.theme().foreground)
                     .child(status)
+            }))
+            .children(self.stopped.then(|| {
+                div()
+                    .p_3()
+                    .child(
+                        UiButton::new("reconnect")
+                            .label("Reintentar")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restart(cx);
+                                window.focus(&this.focus, cx);
+                            })),
+                    )
             }))
             .children(self.changed.clone().map(|host| {
                 div().p_3().child(

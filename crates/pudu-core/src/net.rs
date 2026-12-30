@@ -29,7 +29,7 @@ pub async fn open(route: &[Target], known: &BTreeMap<String, String>) -> Result<
         if jumps.is_empty() {
             let stream = TcpStream::connect((target.host.as_str(), target.port))
                 .await
-                .map_err(|e| SshError::Command(format!("{}: {e}", host_id(target))))?;
+                .map_err(|e| SshError::Network(format!("{}: {e}", host_id(target))))?;
             // Sin esto, cada pulsación de tecla puede esperar al paquete siguiente.
             let _ = stream.set_nodelay(true);
             return Ok(Link {

@@ -814,6 +814,11 @@ impl Pudu {
         let Some(index) = self.tabs.iter().position(|t| t.id() == view.entity_id()) else {
             return;
         };
+        // Tras reconectar, los puertos de la sesión anterior ya no sirven.
+        if self.tabs[index].terminal.is_some() {
+            self.tabs[index].forwards.clear();
+            self.tabs[index].stats = Default::default();
+        }
         let Some(draft) = self.tabs[index].draft.take() else {
             return;
         };

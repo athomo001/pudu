@@ -32,12 +32,29 @@ pub enum SshError {
     Timeout(String),
     #[error("{0}")]
     Command(String),
+    #[error("no se pudo conectar: {0}")]
+    Network(String),
+    #[error("se perdió la conexión")]
+    Lost,
+    /// El servidor terminó la sesión a propósito: no se reintenta.
+    #[error("{0}")]
+    Closed(String),
     #[error("SFTP: {0}")]
     Sftp(#[from] russh_sftp::client::error::Error),
     #[error("clave privada: {0}")]
     Key(#[from] russh::keys::Error),
     #[error("SSH: {0}")]
     Ssh(#[from] russh::Error),
+}
+
+impl SshError {
+    /// Fallo de red: reintentar puede arreglarlo y no arriesga bloquear la cuenta.
+    pub fn is_network(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout(_) | Self::Network(_) | Self::Lost | Self::Ssh(_)
+        )
+    }
 }
 
 /// Destino local de las conexiones que el servidor devuelve (`ssh -R`).
@@ -710,21 +727,23 @@ impl Session {
                     ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
                         output(&data)
                     }
-                    ChannelMsg::Close => break,
+                    ChannelMsg::Close => return true,
                     _ => {}
                 }
             }
+            false
         };
         let result = tokio::select! {
-            sent = pump_input => sent,
-            () = pump_output => Ok(()),
+            sent = pump_input => sent.map_err(SshError::from),
+            // Sin cierre del canal, fue la conexión la que se cayó.
+            closed = pump_output => if closed { Ok(()) } else { Err(SshError::Lost) },
             () = pump_channels => Ok(()),
         };
         for handle in self.handles.iter().rev() {
             // La sesión ya puede estar cerrada por el servidor.
             let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
         }
-        Ok(result?)
+        result
     }
 }
 

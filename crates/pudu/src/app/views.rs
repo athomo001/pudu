@@ -15,6 +15,8 @@ use pudu_core::model::{Data, Env, Id, Profile, Protocol, group_key};
 use super::workspace;
 use super::{Panel, Pudu};
 use crate::brand::pudu;
+use crate::remote_desktop::DesktopView;
+use crate::terminal::TerminalView;
 
 /// Host que se arrastra hacia un grupo: se ve su ficha entera bajo el puntero.
 #[derive(Clone)]
@@ -454,7 +456,28 @@ impl Pudu {
                     None => tab.title.clone(),
                 };
                 let icon = tab.icon;
+                let online = match &tab.terminal {
+                    Some(terminal) => terminal.read(cx).online(),
+                    None => tab
+                        .view
+                        .clone()
+                        .downcast::<DesktopView>()
+                        .ok()
+                        .and_then(|view| view.read(cx).online()),
+                };
+                let (success, danger) = (cx.theme().success, cx.theme().danger);
+                let preview = match &tab.terminal {
+                    Some(terminal) => Some(Thumbnail::Terminal(terminal.clone())),
+                    None => tab.view.clone().downcast().ok().map(Thumbnail::Desktop),
+                };
                 div()
+                    .id(("tab-preview", id))
+                    .when_some(preview, |d, preview| {
+                        d.tooltip(move |_, cx| {
+                            let preview = preview.clone();
+                            cx.new(|_| preview).into()
+                        })
+                    })
                     .flex()
                     .items_center()
                     .rounded(cx.theme().radius)
@@ -467,6 +490,14 @@ impl Pudu {
                             .label(match tab.env {
                                 Env::None => label,
                                 env => format!("{label} · {}", env.label()).into(),
+                            })
+                            .when_some(online, |b, up| {
+                                let (text, color) = if up {
+                                    ("● online", success)
+                                } else {
+                                    ("● offline", danger)
+                                };
+                                b.child(div().text_xs().text_color(color).child(text))
                             })
                             .when(tab.env != Env::None, |b| b.text_color(env_color(tab.env)))
                             .when(active == Some(id) && tab.env == Env::None, |b| {
@@ -1805,5 +1836,30 @@ impl Render for Pudu {
             )
             .children(status)
             .children(self.splash(cx))
+    }
+}
+
+/// Miniatura de una sesión al pasar el ratón por su pestaña.
+#[derive(Clone)]
+enum Thumbnail {
+    Terminal(Entity<TerminalView>),
+    Desktop(Entity<DesktopView>),
+}
+
+impl Render for Thumbnail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = div()
+            .p_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover);
+        match self {
+            Thumbnail::Terminal(view) => frame.child(view.read(cx).thumbnail()),
+            Thumbnail::Desktop(view) => match view.read(cx).thumbnail() {
+                Some(picture) => frame.child(picture),
+                None => frame.text_xs().child("Sin imagen todavía"),
+            },
+        }
     }
 }

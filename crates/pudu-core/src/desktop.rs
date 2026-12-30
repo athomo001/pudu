@@ -784,7 +784,9 @@ async fn session(
                     locked(screen).blit(region.left, region.top, columns, rows, &data);
                 }
                 ActiveStageOutput::Terminate(reason) => {
-                    return Err(fail(format!("El servidor cerró la sesión: {reason}")));
+                    return Err(SshError::Closed(format!(
+                        "El servidor cerró la sesión: {reason}"
+                    )));
                 }
                 ActiveStageOutput::ServerRedirection(next) if !next.is_informational() => {
                     return Ok(Some(next));
