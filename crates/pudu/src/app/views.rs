@@ -450,28 +450,40 @@ impl Pudu {
             .filter(|t| Some(&t.vault) == path.as_ref())
             .map(|tab| {
                 let id = tab.id();
-                // La terminal cambia su título según lo que ejecuta.
-                let label = match &tab.terminal {
-                    Some(terminal) => terminal.read(cx).title.clone(),
-                    None => tab.title.clone(),
-                };
+                // El nombre de la conexión, no el título que anuncia la shell remota.
+                let label = tab.title.clone();
+                let desktop = tab.view.clone().downcast::<DesktopView>().ok();
+                let protocol = desktop
+                    .as_ref()
+                    .map(|view| view.read(cx).protocol())
+                    .or_else(|| tab.route.as_ref().map(|_| Protocol::Ssh))
+                    .or_else(|| {
+                        let data = &self.current_vault()?.data;
+                        Some(data.profile(tab.profile?)?.protocol)
+                    });
+                let kind = protocol.map(|protocol| match protocol {
+                    Protocol::Ssh => "SSH",
+                    Protocol::Rdp => "RDP",
+                    Protocol::Vnc => "VNC",
+                    Protocol::Ftp => "FTP",
+                    Protocol::WebDav => "WebDAV",
+                    Protocol::Database => "BD",
+                    Protocol::Web => "Web",
+                });
+                let muted = cx.theme().muted_foreground;
                 let icon = tab.icon;
                 let online = match &tab.terminal {
                     Some(terminal) => terminal.read(cx).online(),
-                    None => tab
-                        .view
-                        .clone()
-                        .downcast::<DesktopView>()
-                        .ok()
-                        .and_then(|view| view.read(cx).online()),
+                    None => desktop.as_ref().and_then(|view| view.read(cx).online()),
                 };
                 let (success, danger) = (cx.theme().success, cx.theme().danger);
                 let preview = match &tab.terminal {
                     Some(terminal) => Some(Thumbnail::Terminal(terminal.clone())),
-                    None => tab.view.clone().downcast().ok().map(Thumbnail::Desktop),
+                    None => desktop.map(Thumbnail::Desktop),
                 };
                 div()
                     .id(("tab-preview", id))
+                    .flex_none()
                     .when_some(preview, |d, preview| {
                         d.tooltip(move |_, cx| {
                             let preview = preview.clone();
@@ -491,6 +503,9 @@ impl Pudu {
                                 Env::None => label,
                                 env => format!("{label} · {}", env.label()).into(),
                             })
+                            .when_some(kind, |b, kind| {
+                                b.child(div().text_xs().text_color(muted).child(kind))
+                            })
                             .when_some(online, |b, up| {
                                 let (text, color) = if up {
                                     ("● online", success)
@@ -504,6 +519,9 @@ impl Pudu {
                                 b.text_color(cx.theme().primary)
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.tab_dragged {
+                                    return;
+                                }
                                 if let Some(tab) = this.tabs.iter().find(|t| t.id() == id) {
                                     window.focus(&tab.focus, cx);
                                     this.panel = Panel::Terminal(id);
@@ -520,6 +538,9 @@ impl Pudu {
                             .tooltip("Cerrar pestaña")
                             .accessibility_label("Cerrar pestaña")
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.tab_dragged {
+                                    return;
+                                }
                                 this.tabs.retain(|t| t.id() != id);
                                 if matches!(this.panel, Panel::Terminal(open) if open == id) {
                                     this.panel = Panel::Hosts;
@@ -535,6 +556,7 @@ impl Pudu {
             .flex()
             .items_center()
             .gap_1()
+            .min_w_0()
             .occlude()
             .child(
                 Button::new("hosts")
@@ -548,7 +570,40 @@ impl Pudu {
                         cx.notify();
                     })),
             )
-            .children(tabs)
+            .child(
+                // Las pestañas que no caben se recorren con la rueda o arrastrando.
+                div()
+                    .id("tabs")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tab_scroll)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, _| {
+                            // Que arrastrar entre dos pestañas no mueva la ventana.
+                            window.prevent_default();
+                            this.tab_grab = (event.position.x, this.tab_scroll.offset().x);
+                            this.tab_dragged = false;
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let (from, offset) = this.tab_grab;
+                        let moved = event.position.x - from;
+                        // Un clic con el pulso flojo no es un arrastre.
+                        if this.tab_dragged || moved.abs() > px(5.) {
+                            this.tab_dragged = true;
+                            this.tab_scroll.set_offset(point(offset + moved, px(0.)));
+                            cx.notify();
+                        }
+                    }))
+                    .children(tabs),
+            )
             .child(
                 Button::new("local")
                     .ghost()
@@ -560,15 +615,19 @@ impl Pudu {
                         this.open_terminal(None, None, window, cx)
                     })),
             );
-        TitleBar::new().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .overflow_hidden()
-                .child(pudu(1.5))
-                .when(open, |d| d.child(strip)),
-        )
+        // Fuera del flujo: si no, muchas pestañas ensanchan la barra y empujan
+        // fuera de la ventana sus botones.
+        let content = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .pr_2()
+            .overflow_hidden()
+            .child(div().flex_none().child(pudu(1.5)))
+            .when(open, |d| d.child(strip));
+        TitleBar::new().child(div().flex_1().h_full().relative().child(content))
     }
 
     /// Ficha vertical: caben muchas y se distinguen por sus iniciales.
@@ -1854,12 +1913,14 @@ impl Render for Thumbnail {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().popover);
-        match self {
+        let frame = match self {
             Thumbnail::Terminal(view) => frame.child(view.read(cx).thumbnail()),
             Thumbnail::Desktop(view) => match view.read(cx).thumbnail() {
                 Some(picture) => frame.child(picture),
                 None => frame.text_xs().child("Sin imagen todavía"),
             },
-        }
+        };
+        // El cuadro sale junto al puntero: se baja para no tapar las demás pestañas.
+        div().pt(px(28.)).child(frame)
     }
 }

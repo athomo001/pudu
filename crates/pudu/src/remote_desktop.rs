@@ -268,6 +268,10 @@ impl DesktopView {
         cx.notify();
     }
 
+    pub fn protocol(&self) -> Protocol {
+        self.to.protocol
+    }
+
     /// Estado del host para la pestaña.
     pub fn online(&self) -> Option<bool> {
         self.online

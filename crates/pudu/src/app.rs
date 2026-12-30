@@ -119,6 +119,11 @@ pub struct Pudu {
     vaults: Vec<Slot>,
     current: usize,
     tabs: Vec<Tab>,
+    tab_scroll: ScrollHandle,
+    /// Puntero y desplazamiento al pulsar sobre las pestañas.
+    tab_grab: (Pixels, Pixels),
+    /// El último clic fue un arrastre: no elige ni cierra pestañas.
+    tab_dragged: bool,
     panel: Panel,
     inputs: Inputs,
     message: Option<String>,
@@ -266,6 +271,9 @@ impl Pudu {
             vaults: Vec::new(),
             current: 0,
             tabs: Vec::new(),
+            tab_scroll: ScrollHandle::new(),
+            tab_grab: Default::default(),
+            tab_dragged: false,
             panel: Panel::Hosts,
             inputs,
             message: None,
@@ -733,6 +741,10 @@ impl Pudu {
         self.panel = Panel::Terminal(tab.id());
         self.message = None;
         self.tabs.push(tab);
+        // Que la pestaña nueva quede a la vista.
+        let path = &self.vaults[self.current].path;
+        let shown = self.tabs.iter().filter(|t| &t.vault == path).count();
+        self.tab_scroll.scroll_to_item(shown - 1);
         self.load_notes(window, cx);
         cx.notify();
     }
