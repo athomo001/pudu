@@ -774,9 +774,10 @@ impl Render for Live {
                                 .text_xs()
                                 .child(d.mount.clone())
                                 .child(div().text_color(muted).child(format!(
-                                    "{} / {}",
+                                    "{} / {} · {:.0} %",
                                     bytes(d.used),
-                                    bytes(d.total)
+                                    bytes(d.total),
+                                    share * 100.
                                 ))),
                         )
                         .child(
